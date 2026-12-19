@@ -56,7 +56,7 @@
     <section class="board">
       <div class="page-meta">
         <div id="pageCounter">Page 1 of 1</div>
-        <div id="sourceStatus">Published event data</div>
+        <div id="sourceStatus" role="status" aria-live="polite">Loading event data…</div>
       </div>
       <div id="eventListHeader" class="event-list-header" aria-label="Event list columns" hidden>
         <span>Event</span>
@@ -96,6 +96,7 @@
   </template>
 
   <script src="./display-options.js"></script>
-  <script src="./app.js"></script>
+  <script src="./event-loading.js"></script>
+  <script src="./app.js?v=20261219"></script>
 </body>
 </html>

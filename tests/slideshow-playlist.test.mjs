@@ -61,12 +61,22 @@ test("findSlideIndex keeps the current event after refreshed events are reordere
   assert.equal(findSlideIndex(refreshedPlaylist, currentSlide), 1);
 });
 
+test("findSlideIndex distinguishes occurrences sharing a link and handles unlinked events", () => {
+  const slides = [
+    { type: "event", title: "Show", dateText: "Monday", link: "/show" },
+    { type: "event", title: "Show", dateText: "Tuesday", link: "/show" },
+    { type: "event", title: "Exhibition" }
+  ];
+  assert.equal(findSlideIndex(slides, slides[1]), 1);
+  assert.equal(findSlideIndex(slides, slides[2]), 2);
+});
+
 test("fullscreen runtime is wired for the static video playlist", () => {
   const html = fs.readFileSync(new URL("../public/fullscreen.html", import.meta.url), "utf8");
   const source = fs.readFileSync(new URL("../public/fullscreen.js", import.meta.url), "utf8");
 
   assert.match(html, /id="slideVideo"/);
-  assert.match(html, /type="module" src="\.\/fullscreen\.js\?v=20261006c"/);
+  assert.match(html, /type="module" src="\.\/fullscreen\.js\?v=\d+"/);
   assert.match(source, /screen-config\.txt/);
   assert.doesNotMatch(source, /content-data\.json|playlist-manifest\.json|videos\.json/);
   assert.match(source, /renderVideoSlide/);
@@ -100,7 +110,7 @@ test("test output page keeps the slide video aligned with fullscreen markup", ()
 
   assert.notEqual(slideVideoIdIndex, -1);
   assert.doesNotMatch(slideVideoMarkup, /\s muted(?:\s|>)/);
-  assert.match(html, /type="module" src="\.\/fullscreen\.js\?v=20261006c"/);
+  assert.match(html, /type="module" src="\.\/fullscreen\.js\?v=\d+"/);
 });
 
 test("trailer preview page shows only the configured trailer video", () => {

@@ -1,6 +1,9 @@
 const params = new URLSearchParams(window.location.search);
 const { buildFullscreenUrl, shouldIncludeClasses } = window.AcwDisplayOptions;
-const storedPreference = localStorage.getItem("includeClasses");
+const storage = window.AcwEventLoading.safeStorage();
+const { createEventLoader, resolveAssetUrl } = window.AcwEventLoading;
+window.AcwEventLoading.registerOfflineShell();
+const storedPreference = storage.getItem("includeClasses");
 const defaultIncludeClasses = storedPreference === null
   ? shouldIncludeClasses(params)
   : storedPreference === "true";
@@ -13,17 +16,19 @@ const supportedViewModes = ["card", "list"];
 
 const state = {
   includeClasses: defaultIncludeClasses,
-  fullscreenTheme: params.get("theme") || localStorage.getItem(fullscreenThemeStorageKey) || "heritage",
+  fullscreenTheme: params.get("theme") || storage.getItem(fullscreenThemeStorageKey) || "heritage",
   viewMode: supportedViewModes.includes(params.get("view"))
     ? params.get("view")
-    : (supportedViewModes.includes(localStorage.getItem(viewModeStorageKey))
-      ? localStorage.getItem(viewModeStorageKey)
+    : (supportedViewModes.includes(storage.getItem(viewModeStorageKey))
+      ? storage.getItem(viewModeStorageKey)
       : "card"),
   items: [],
   refreshTimer: null
 };
 
 const refreshMs = 5 * 60 * 1000;
+const eventLoader = createEventLoader({ url: buildStaticDataUrl(), storage });
+let eventsRequest = null;
 
 const includeClassesToggle = document.querySelector("#includeClassesToggle");
 const refreshButton = document.querySelector("#refreshButton");
@@ -71,8 +76,11 @@ includeClassesToggle.checked = state.includeClasses;
 
 includeClassesToggle.addEventListener("change", () => {
   state.includeClasses = includeClassesToggle.checked;
-  localStorage.setItem("includeClasses", String(state.includeClasses));
+  storage.setItem("includeClasses", String(state.includeClasses));
   updateFullscreenLink();
+  const payload = eventLoader.getCurrent();
+  if (payload) renderPayload(payload, sourceStatus.textContent);
+  else if (dataMode === "preview") renderPayload({ items: getFallbackItems() }, "Local preview data");
   loadEvents();
 });
 
@@ -89,21 +97,13 @@ function buildStaticDataUrl(force = false) {
 }
 
 function normalizeAssetUrl(value) {
-  if (!value) {
-    return null;
-  }
-
-  if (value.startsWith("http://") || value.startsWith("https://") || value.startsWith("data:")) {
-    return value;
-  }
-
-  return new URL(value, assetBase).toString();
+  return resolveAssetUrl(value, assetBase);
 }
 
 function formatRefreshTime(value) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) {
-    return "Preview data";
+    return "Unknown";
   }
   return new Intl.DateTimeFormat("en-GB", {
     dateStyle: "medium",
@@ -357,7 +357,7 @@ function renderViewModeOptions() {
     button.textContent = mode.label;
     button.addEventListener("click", () => {
       state.viewMode = mode.id;
-      localStorage.setItem(viewModeStorageKey, mode.id);
+      storage.setItem(viewModeStorageKey, mode.id);
       renderViewModeOptions();
       applyViewMode();
     });
@@ -385,7 +385,7 @@ function renderPayload(payload, sourceLabel) {
   const payloadItems = Array.isArray(payload.items) ? payload.items : [];
   state.items = payloadItems.filter((item) => state.includeClasses || !item.isClass);
 
-  updatedAt.textContent = formatRefreshTime(payload.fetchedAt || new Date().toISOString());
+  updatedAt.textContent = payload.fetchedAt ? formatRefreshTime(payload.fetchedAt) : "Unknown";
   eventCount.textContent = String(state.items.length);
   sourceStatus.textContent = sourceLabel;
 
@@ -445,44 +445,31 @@ function renderPage() {
   pageCounter.textContent = `Showing all ${state.items.length} events`;
 }
 
-async function loadEvents(force = false) {
+function loadEvents(force = false) {
+  if (eventsRequest) return eventsRequest;
   setModeLabel();
   sourceStatus.textContent = force ? "Refreshing event data..." : "Loading event data...";
-
-  try {
-    if (dataMode === "preview") {
-      throw new Error("Direct file mode");
-    }
-
-    const response = await fetch(buildStaticDataUrl(force), { cache: "no-store" });
-    if (!response.ok) {
-      let message = `Request failed with ${response.status}`;
-      try {
-        const errorPayload = await response.json();
-        if (errorPayload?.error) {
-          message = errorPayload.error;
-        }
-      } catch {
-        // Ignore JSON parse failures and keep the status code message.
-      }
-      throw new Error(message);
-    }
-
-    const payload = await response.json();
-    renderPayload(
-      payload,
-      payload.sourceUrl ? `Published from ${new URL(payload.sourceUrl).host}` : "Published site data"
-    );
-  } catch (error) {
-    const fallbackItems = getFallbackItems().filter((item) => state.includeClasses || !item.isClass);
-    renderPayload({
-      fetchedAt: null,
-      total: fallbackItems.length,
-      items: fallbackItems
-    }, dataMode === "preview"
-      ? "Preview data loaded from local file"
-      : `Published data unavailable (${error.message}), showing preview data`);
+  if (dataMode === "preview") {
+    renderPayload({ items: getFallbackItems() }, "Local preview data");
+    return Promise.resolve();
   }
+  eventsRequest = eventLoader.load(force).then(({ payload, source, error }) => {
+    if (source === "live") {
+      let label = "Connected · Published site data";
+      try {
+        if (payload.sourceUrl) label = `Connected · Published from ${new URL(payload.sourceUrl).host}`;
+      } catch { /* Source URL is optional. */ }
+      renderPayload(payload, payload.items.length ? label : "Connected · No published events");
+    } else {
+      const reason = error?.message || "Request failed";
+      const label = payload
+        ? `Connection failed · Showing saved events (${reason})`
+        : `Connection failed · No saved events (${reason})`;
+      if (payload) renderPayload(payload, label);
+      else sourceStatus.textContent = label;
+    }
+  }).finally(() => { eventsRequest = null; });
+  return eventsRequest;
 }
 
 function startRefreshLoop() {
@@ -495,5 +482,8 @@ renderThemeOptions();
 renderViewModeOptions();
 applyViewMode();
 updateFullscreenLink();
+if (dataMode !== "preview" && eventLoader.getCurrent()) {
+  renderPayload(eventLoader.getCurrent(), "Showing saved events · Connecting…");
+}
 loadEvents();
 startRefreshLoop();

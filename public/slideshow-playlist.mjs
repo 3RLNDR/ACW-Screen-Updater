@@ -24,12 +24,14 @@ export function findSlideIndex(items, currentSlide) {
     return -1;
   }
 
-  const key = currentSlide.type === "video" ? currentSlide.id : currentSlide.link;
-  if (!key) {
-    return -1;
+  if (currentSlide.type === "video") {
+    return items.findIndex((item) => item.type === "video" && item.id === currentSlide.id);
   }
 
-  return items.findIndex((item) =>
-    item.type === currentSlide.type && (item.type === "video" ? item.id : item.link) === key
-  );
+  const sameEvent = (item) => item.type === "event" &&
+    (currentSlide.link ? item.link === currentSlide.link : !item.link && item.title === currentSlide.title);
+  // A link can occur on multiple dates. Prefer the matching occurrence.
+  const exact = items.findIndex((item) => sameEvent(item) &&
+    item.title === currentSlide.title && item.dateText === currentSlide.dateText);
+  return exact >= 0 ? exact : items.findIndex(sameEvent);
 }

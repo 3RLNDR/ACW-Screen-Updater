@@ -42,6 +42,11 @@ In this mode the frontend reads from `events.json`.
 
 The page refreshes data every 5 minutes and also supports manual refresh.
 
+Both views validate event data before saving it in browser storage. If a refresh
+fails, the last saved events remain visible. The dashboard shows the connection
+status. Requests time out after 8 seconds per attempt and retry twice with
+backoff. An empty, valid event list displays no events.
+
 ### Fullscreen display
 
 `public/fullscreen.html` shows:
@@ -125,6 +130,26 @@ Then list them in [public/screen-config.txt](public/screen-config.txt):
 ```
 
 The fullscreen view shows all visible event slides first, then each configured video, then loops back to the first event. Keep videos short and compressed; this repo-hosted approach is intended for a small number of venue promo clips, not a large video library.
+
+The fullscreen page loads the video configuration independently of events and
+retains the last valid configuration if loading fails.
+
+### Offline display
+
+On HTTPS or localhost, a service worker caches the dashboard and fullscreen
+page shell after the first online visit. The browser can then reopen the display
+offline using saved events. Artwork and video files are not included in the
+offline shell cache. Browser storage must remain enabled and intact. Plain HTTP
+on a LAN does not support service workers, so serve over HTTPS or localhost for
+offline page reopening.
+
+## Tests
+
+Run the Node.js test suite with:
+
+```powershell
+node --test --test-isolation=none tests/*.test.mjs
+```
 
 ## Running locally
 

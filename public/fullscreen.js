@@ -1,7 +1,10 @@
-import { buildStaticPlaylist, findSlideIndex } from "./slideshow-playlist.mjs";
+import { buildStaticPlaylist, findSlideIndex } from "./slideshow-playlist.mjs?v=20261219";
 
 const params = new URLSearchParams(window.location.search);
 const { shouldIncludeClasses } = window.AcwDisplayOptions;
+const { createEventLoader, loadVideoConfig, validateVideoConfig, resolveAssetUrl } = window.AcwEventLoading;
+window.AcwEventLoading.registerOfflineShell();
+const storage = window.AcwEventLoading.safeStorage();
 const isFileProtocol = window.location.protocol === "file:";
 const forcedDataMode = document.body.dataset.displayMode;
 const dataMode = forcedDataMode || (isFileProtocol ? "preview" : "static");
@@ -10,10 +13,10 @@ const slideDelayMs = Math.max(5000, Number.parseInt(params.get("delay") || "1500
 const keepAliveMs = Math.max(15000, Number.parseInt(params.get("keepAliveMs") || "30000", 10) || 30000);
 const assetBase = window.location.href;
 const fullscreenThemeStorageKey = "fullscreenTheme";
-const fullscreenTheme = params.get("theme") || localStorage.getItem(fullscreenThemeStorageKey) || "heritage";
+const fullscreenTheme = params.get("theme") || storage.getItem(fullscreenThemeStorageKey) || "heritage";
 
 document.body.dataset.fullscreenTheme = fullscreenTheme;
-localStorage.setItem(fullscreenThemeStorageKey, fullscreenTheme);
+storage.setItem(fullscreenThemeStorageKey, fullscreenTheme);
 
 const state = {
   items: [],
@@ -26,6 +29,15 @@ const state = {
 };
 
 const refreshMs = 5 * 60 * 1000;
+const eventLoader = createEventLoader({ url: buildStaticDataUrl(), storage });
+let eventsPayload = null;
+let videosPayload = { videos: [] };
+let refreshRequest = null;
+const videoStorageKey = `acw:videos:v1:${buildStaticVideoUrl()}`;
+try {
+  const savedVideos = storage.getItem(videoStorageKey);
+  if (savedVideos) videosPayload = validateVideoConfig(JSON.parse(savedVideos));
+} catch { /* Ignore an invalid saved configuration. */ }
 
 const slideVideo = document.querySelector("#slideVideo");
 const slideImage = document.querySelector("#slideImage");
@@ -62,15 +74,7 @@ function buildStaticVideoUrl(force = false) {
 }
 
 function normalizeAssetUrl(value) {
-  if (!value) {
-    return null;
-  }
-
-  if (value.startsWith("http://") || value.startsWith("https://") || value.startsWith("data:")) {
-    return value;
-  }
-
-  return new URL(value, assetBase).toString();
+  return resolveAssetUrl(value, assetBase);
 }
 
 function normalizeDisplayText(value) {
@@ -494,43 +498,74 @@ function renderSlide(index) {
   renderEventSlide(index, item);
 }
 
-function renderPayload(eventsPayload, videosPayload = { videos: [] }) {
+function renderPayload() {
+  const previousLength = state.items.length;
   const currentSlide = state.items[state.currentIndex];
   state.items = buildStaticPlaylist(eventsPayload, videosPayload, includeClasses);
   if (!state.items.length) {
-    state.items = buildStaticPlaylist({ items: getFallbackItems() }, { videos: [] }, true);
+    clearTimeout(state.rotateTimer);
+    clearInterval(state.progressTimer);
+    stopVideoSlide();
+    document.body.setAttribute("data-slide-type", "event");
+    slideVideo.hidden = true;
+    slideImage.hidden = true;
+    slidePoster.hidden = true;
+    slideQrPanel.hidden = true;
+    slideAvailability.hidden = true;
+    slideProgress.hidden = true;
+    slideCategory.textContent = "Events";
+    slideCounter.textContent = "";
+    slideTitle.textContent = "No upcoming events";
+    slideDate.textContent = "Please check again later.";
+    if (slideDateNote) slideDateNote.hidden = true;
+    slideDetails.innerHTML = "";
+    return;
   }
-  renderSlide(Math.max(0, findSlideIndex(state.items, currentSlide)));
+  const index = findSlideIndex(state.items, currentSlide);
+  if (index >= 0 && JSON.stringify(state.items[index]) === JSON.stringify(currentSlide)) {
+    state.currentIndex = index;
+    slideCounter.textContent = `${index + 1} / ${state.items.length}`;
+    // Keep the current slide and its timer running on an unchanged refresh.
+    if (previousLength <= 1 && state.items.length > 1) {
+      const duration = currentSlide.type === "video"
+        ? Math.max(5000, (Number(currentSlide.durationSeconds) || 30) * 1000)
+        : slideDelayMs;
+      scheduleAdvance(duration);
+    } else if (state.items.length <= 1) {
+      clearTimeout(state.rotateTimer);
+      restartProgressBar();
+    }
+    return;
+  }
+  renderSlide(Math.max(0, index));
 }
 
-async function loadEvents(force = false) {
-  try {
-    if (dataMode === "preview") {
-      throw new Error("Direct file mode");
-    }
-
-    const response = await fetch(buildStaticDataUrl(force), { cache: "no-store" });
-    if (!response.ok) {
-      throw new Error(`Request failed with ${response.status}`);
-    }
-
-    const eventsPayload = await response.json();
-    let videosPayload = { videos: [] };
-    try {
-      const videosResponse = await fetch(buildStaticVideoUrl(force), { cache: "no-store" });
-      if (videosResponse.ok) {
-        videosPayload = await videosResponse.json();
-      }
-    } catch {
-      videosPayload = { videos: [] };
-    }
-    renderPayload(eventsPayload, videosPayload);
-  } catch (error) {
-    renderPayload({
-      fetchedAt: null,
-      items: getFallbackItems()
-    });
+function loadEvents(force = false) {
+  if (refreshRequest) return refreshRequest;
+  if (dataMode === "preview") {
+    eventsPayload = { items: getFallbackItems() };
+    renderPayload();
+    return Promise.resolve();
   }
+  // Each response can update the display as soon as it arrives.
+  const events = eventLoader.load(force).then(({ payload, source }) => {
+    if (source === "live") {
+      eventsPayload = payload;
+      renderPayload();
+    } else if (!eventsPayload) {
+      slideTitle.textContent = "Events unavailable";
+      slideDate.textContent = "Reconnecting automatically.";
+    }
+  });
+  const videos = loadVideoConfig(buildStaticVideoUrl(force)).then((payload) => {
+    videosPayload = payload;
+    storage.setItem(videoStorageKey, JSON.stringify(payload));
+    if (eventsPayload) renderPayload();
+  }).catch(() => {
+    // Retain the last working video configuration during a connection failure.
+  });
+  refreshRequest = Promise.all([events, videos]).finally(() => { refreshRequest = null; });
+  return refreshRequest;
 }
 
 function startRefreshLoop() {
@@ -589,6 +624,10 @@ async function startKeepAliveVideo() {
   }
 }
 
+if (dataMode !== "preview" && eventLoader.getCurrent()) {
+  eventsPayload = eventLoader.getCurrent();
+  renderPayload();
+}
 loadEvents();
 startRefreshLoop();
 startKeepAliveLoop();
