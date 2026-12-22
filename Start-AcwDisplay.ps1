@@ -1,6 +1,7 @@
 param(
     [int]$Port = 8080,
-    [int]$RefreshMinutes = 15
+    [int]$RefreshMinutes = 15,
+    [switch]$OpenBrowser
 )
 
 Set-StrictMode -Version Latest
@@ -1059,6 +1060,7 @@ function Get-ContentType {
     switch ([System.IO.Path]::GetExtension($Path).ToLowerInvariant()) {
         ".html" { "text/html; charset=utf-8" }
         ".css" { "text/css; charset=utf-8" }
+        ".mjs" { "application/javascript; charset=utf-8" }
         ".js" { "application/javascript; charset=utf-8" }
         ".json" { "application/json; charset=utf-8" }
         ".png" { "image/png" }
@@ -1185,13 +1187,16 @@ Set-Content -LiteralPath $script:LogPath -Value ("[{0}] Server starting at {1}" 
 Write-Log "Server started successfully."
 
 try {
+    if ($OpenBrowser) {
+        Start-Process -FilePath $prefix
+    }
     while ($true) {
         $client = $listener.AcceptTcpClient()
 
         try {
             $request = Read-HttpRequest -Client $client
             if ($null -eq $request) {
-                Send-TextResponse -Client $client -Text "Bad request" -StatusCode 400
+                # Browsers can close a speculative connection before sending a request.
                 continue
             }
 
@@ -1203,6 +1208,11 @@ try {
             $url = [uri]("http://localhost:{0}{1}" -f $Port, $request.Target)
             $path = $url.AbsolutePath
             $query = Parse-QueryString $url.Query
+
+            if ($path -eq "/display-config.json") {
+                Send-JsonResponse -Client $client -Payload @{ mode = "events" }
+                continue
+            }
 
             if ($path -eq "/api/events") {
                 $includeClasses = $true
@@ -1294,9 +1304,14 @@ try {
 
             Send-FileResponse -Client $client -FilePath $fullPath
         } catch {
-            Send-JsonResponse -Client $client -Payload @{
-                error = $_.Exception.Message
-            } -StatusCode 500
+            Write-Log $_.Exception.Message
+            try {
+                Send-JsonResponse -Client $client -Payload @{
+                    error = $_.Exception.Message
+                } -StatusCode 500
+            } catch {
+                Write-Log "Client disconnected before the error response."
+            }
         } finally {
             $client.Close()
         }

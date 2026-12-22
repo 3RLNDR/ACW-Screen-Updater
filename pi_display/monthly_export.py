@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from calendar import monthrange
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 import math
 import json
 from pathlib import Path
@@ -28,18 +28,10 @@ class ExportWindow:
     label: str
 
 
-def last_day_of_month(value: date) -> date:
-    return date(value.year, value.month, monthrange(value.year, value.month)[1])
-
-
 def add_months(year: int, month: int, offset: int) -> tuple[int, int]:
     month_index = (year * 12 + (month - 1)) + offset
     end_year, zero_based_month = divmod(month_index, 12)
     return end_year, zero_based_month + 1
-
-
-def is_three_days_before_month_end(today: date) -> bool:
-    return today == last_day_of_month(today) - timedelta(days=3)
 
 
 def build_export_window(run_date: date) -> ExportWindow:

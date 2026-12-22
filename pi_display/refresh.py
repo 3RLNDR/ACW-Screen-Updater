@@ -62,18 +62,19 @@ def refresh_site(root_dir: Path | str) -> tuple[dict, dict]:
     if not events:
         raise RuntimeError("No events found; keeping the last published display")
     restore_cached_assets(events, previous, config.public_dir)
-    videos = database.get_video_map()
-    associations = database.list_event_video_map()
+    with database.publication_lock():
+        videos = database.get_video_map()
+        associations = database.list_event_video_map()
 
-    events_payload, slides_payload = build_output_payloads(
-        events,
-        videos=videos,
-        associations=associations,
-        include_classes=True,
-    )
+        events_payload, slides_payload = build_output_payloads(
+            events,
+            videos=videos,
+            associations=associations,
+            include_classes=True,
+        )
 
-    write_json_atomic(config.public_dir / "events.json", events_payload)
-    write_json_atomic(config.public_dir / "slides.json", slides_payload)
+        write_json_atomic(config.public_dir / "events.json", events_payload)
+        write_json_atomic(config.public_dir / "slides.json", slides_payload)
     return events_payload, slides_payload
 
 

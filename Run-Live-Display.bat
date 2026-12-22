@@ -1,4 +1,7 @@
 @echo off
-cd /d "C:\Users\chris\Documents\ACW Screen Updater"
-start "" http://localhost:8080/
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\Start-AcwDisplay.ps1"
+setlocal
+pushd "%~dp0" || exit /b 1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\Start-AcwDisplay.ps1" -OpenBrowser
+set "result=%errorlevel%"
+popd
+exit /b %result%

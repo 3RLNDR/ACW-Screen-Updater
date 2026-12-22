@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -15,8 +16,16 @@ class DisplayDatabase:
         connection.row_factory = sqlite3.Row
         return connection
 
+    @contextmanager
+    def publication_lock(self):
+        # Serialize playlist snapshots across the timer process and web threads.
+        # The snapshot reads use separate connections, so no writes inside this block.
+        with closing(self.connect()) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            yield
+
     def initialize(self) -> None:
-        with self.connect() as connection:
+        with closing(self.connect()) as connection, connection:
             connection.executescript(
                 """
                 create table if not exists videos (
@@ -53,7 +62,7 @@ class DisplayDatabase:
         duration_seconds: int | None,
         poster_path: str | None = None,
     ) -> None:
-        with self.connect() as connection:
+        with closing(self.connect()) as connection, connection:
             connection.execute(
                 """
                 insert into videos (
@@ -82,7 +91,7 @@ class DisplayDatabase:
             )
 
     def list_videos(self) -> list[dict[str, Any]]:
-        with self.connect() as connection:
+        with closing(self.connect()) as connection, connection:
             rows = connection.execute("select * from videos order by created_at desc, id asc").fetchall()
         return [dict(row) for row in rows]
 
@@ -90,7 +99,7 @@ class DisplayDatabase:
         return {row["id"]: row for row in self.list_videos()}
 
     def set_event_video(self, *, event_id: str, video_id: str) -> None:
-        with self.connect() as connection:
+        with closing(self.connect()) as connection, connection:
             connection.execute(
                 """
                 insert into event_video_associations (event_id, video_id, enabled)
@@ -104,11 +113,11 @@ class DisplayDatabase:
             )
 
     def clear_event_video(self, event_id: str) -> None:
-        with self.connect() as connection:
+        with closing(self.connect()) as connection, connection:
             connection.execute("delete from event_video_associations where event_id = ?", (event_id,))
 
     def list_event_video_map(self) -> dict[str, str]:
-        with self.connect() as connection:
+        with closing(self.connect()) as connection, connection:
             rows = connection.execute(
                 "select event_id, video_id from event_video_associations where enabled = 1"
             ).fetchall()

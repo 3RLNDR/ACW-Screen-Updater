@@ -1,39 +1,13 @@
-# Viewing The Test Page Locally
+# Preview the venue display
 
-This project includes a fullscreen preview page at `public/test-output.html`.
+From the repository root, run the following command.
 
-Use it when you want to check the same fullscreen features as the live display without relying on live scraped data.
-
-## Quickest option
-
-Open this file directly in a browser:
-
-- `C:\Users\chris\Documents\ACW Screen Updater\public\test-output.html`
-
-When opened directly with `file://`, it runs in preview mode and uses the built-in sample events from the fullscreen script.
-
-## Recommended option
-
-Run a simple local web server from the project root:
-
-```powershell
-python -m http.server 8000 --directory public
+```sh
+python -m http.server 8000 --bind 127.0.0.1 --directory public
 ```
 
-Then open:
+Open [the preview](http://127.0.0.1:8000/test-output.html?delay=5000). You should see **Wired**, followed by **10CCLO** after five seconds. [Include classes and switch to midnight](http://127.0.0.1:8000/test-output.html?delay=5000&includeClasses=true&theme=midnight) to check the third sample slide. The theme is saved for this browser origin.
 
-- `http://localhost:8000/test-output.html`
+The preview uses the live layout and JavaScript with a dedicated sample mode. It never requests event feeds. Keep its markup aligned with [fullscreen.html](public/fullscreen.html). Opening the file directly can prevent module imports.
 
-This is useful if you want the preview page to behave more like the hosted/static site.
-
-## Live page vs test page
-
-- `public/test-output.html` is the fullscreen test preview
-- `public/index.html` is the dashboard/control page
-- `public/fullscreen.html` is the rotating live display page
-
-## Notes
-
-- The test page now reuses the same fullscreen markup and script as the live display.
-- When opened directly from disk, it uses sample fallback content.
-- When served over HTTP, it can load `events.json` the same way as the live static site.
+For a separate data check, open the [static display](http://127.0.0.1:8000/fullscreen.html) and compare the titles with [events.json](http://127.0.0.1:8000/events.json). For videos, follow the [Python setup](README.md#run-the-display). Stop the preview server with Ctrl+C.

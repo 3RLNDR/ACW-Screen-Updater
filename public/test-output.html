@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ACW Screen Test Output</title>
+  <title>Arts Centre Washington Preview</title>
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body class="fullscreen-body" data-display-mode="preview">
@@ -21,6 +21,14 @@
   <main class="fullscreen-screen">
     <section class="fullscreen-stage">
       <div class="fullscreen-media">
+        <video
+          id="slideVideo"
+          class="fullscreen-video"
+          hidden
+          muted
+          playsinline
+          preload="auto"
+        ></video>
         <img id="slideImage" class="fullscreen-image" alt="" hidden>
         <div id="slidePoster" class="fullscreen-poster"></div>
         <div id="slideCategory" class="fullscreen-category"></div>
@@ -60,6 +68,6 @@
     </section>
   </main>
 
-  <script src="./fullscreen.js"></script>
+  <script type="module" src="./fullscreen.js"></script>
 </body>
 </html>

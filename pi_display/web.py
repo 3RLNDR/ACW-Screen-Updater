@@ -1,456 +1,201 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
-import mimetypes
-import re
-from dataclasses import dataclass
-from email.generator import _make_boundary
-from io import BytesIO
+import logging
+import os
+import shutil
+import tempfile
 from pathlib import Path
 from socketserver import ThreadingMixIn
-from typing import Any, Callable
-from urllib.parse import parse_qs
 from wsgiref.simple_server import WSGIServer, make_server
-from wsgiref.util import setup_testing_defaults
+
+from werkzeug.exceptions import HTTPException, RequestedRangeNotSatisfiable
+from werkzeug.test import Client
+from werkzeug.utils import secure_filename, send_file
+from werkzeug.wrappers import Request, Response
 
 from pi_display.config import AppConfig
 from pi_display.database import DisplayDatabase
 from pi_display.publisher import build_output_payloads
+from pi_display.refresh import write_json_atomic
 
-Handler = Callable[[dict[str, Any], re.Match[str] | None], "HttpResponse"]
+MAX_UPLOAD = 256 * 1024 * 1024
+DISK_RESERVE = 128 * 1024 * 1024
 
 
-@dataclass
-class HttpResponse:
-    status_code: int
-    body: bytes
-    content_type: str = "text/plain; charset=utf-8"
-    headers: list[tuple[str, str]] | None = None
+def json_response(payload, status=200):
+    return Response(json.dumps(payload), status=status, mimetype="application/json")
 
-    def to_wsgi(self, start_response: Callable[..., Any]) -> list[bytes]:
-        reason = {
-            200: "OK",
-            201: "Created",
-            204: "No Content",
-            400: "Bad Request",
-            404: "Not Found",
-            405: "Method Not Allowed",
-            500: "Internal Server Error",
-        }.get(self.status_code, "OK")
-        headers = [
-            ("Content-Type", self.content_type),
-            ("Content-Length", str(len(self.body))),
-        ]
-        headers.extend(self.headers or [])
-        start_response(f"{self.status_code} {reason}", headers)
-        return [self.body]
 
-    @classmethod
-    def json(cls, payload: Any, status_code: int = 200) -> "HttpResponse":
-        return cls(
-            status_code=status_code,
-            body=json.dumps(payload).encode("utf-8"),
-            content_type="application/json",
+def error(message, status):
+    return json_response({"error": message}, status)
+
+
+def read_payload(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def republish_slides_from_current_events(config, database):
+    with database.publication_lock():
+        events = read_payload(config.public_dir / "events.json")
+        _, slides = build_output_payloads(
+            events["items"],
+            videos=database.get_video_map(),
+            associations=database.list_event_video_map(),
+            include_classes=events.get("includeClasses", True),
         )
-
-    @classmethod
-    def text(
-        cls,
-        text: str,
-        status_code: int = 200,
-        content_type: str = "text/plain; charset=utf-8",
-    ) -> "HttpResponse":
-        return cls(
-            status_code=status_code,
-            body=text.encode("utf-8"),
-            content_type=content_type,
-        )
+        write_json_atomic(config.public_dir / "slides.json", slides)
+        return slides
 
 
-class TestResponse:
-    def __init__(self, status_code: int, data: bytes, headers: dict[str, str]):
-        self.status_code = status_code
-        self.data = data
-        self.headers = headers
-
-    def json(self) -> Any:
-        return json.loads(self.data.decode("utf-8"))
-
-    @property
-    def text(self) -> str:
-        return self.data.decode("utf-8")
+def matches_video(file, suffix):
+    header = file.stream.read(4096)
+    file.stream.seek(0)
+    if suffix == ".mp4":
+        return file.mimetype == "video/mp4" and header[4:8] == b"ftyp"
+    if suffix == ".webm":
+        return (file.mimetype == "video/webm" and header.startswith(b"\x1aE\xdf\xa3")
+                and b"webm" in header)
+    return (suffix in {".ogg", ".ogv"} and file.mimetype == "video/ogg"
+            and header.startswith(b"OggS") and b"theora" in header)
 
 
-class TestClient:
-    def __init__(self, app: "MiniApp"):
-        self.app = app
-
-    def get(self, path: str) -> TestResponse:
-        return self.request("GET", path)
-
-    def delete(self, path: str) -> TestResponse:
-        return self.request("DELETE", path)
-
-    def put(self, path: str, json: dict[str, Any] | None = None) -> TestResponse:
-        payload = b""
-        headers: dict[str, str] = {}
-        if json is not None:
-            payload = __import__("json").dumps(json).encode("utf-8")
-            headers["CONTENT_TYPE"] = "application/json"
-        return self.request("PUT", path, body=payload, extra_environ=headers)
-
-    def post(
-        self,
-        path: str,
-        json: dict[str, Any] | None = None,
-        files: dict[str, tuple[str, BytesIO, str]] | None = None,
-    ) -> TestResponse:
-        headers: dict[str, str] = {}
-        payload = b""
-        if json is not None:
-            payload = __import__("json").dumps(json).encode("utf-8")
-            headers["CONTENT_TYPE"] = "application/json"
-        elif files:
-            boundary = _make_boundary()
-            chunks: list[bytes] = []
-            for field_name, (filename, fileobj, content_type) in files.items():
-                chunks.extend(
-                    [
-                        f"--{boundary}\r\n".encode("utf-8"),
-                        (
-                            f'Content-Disposition: form-data; name="{field_name}"; filename="{filename}"\r\n'
-                        ).encode("utf-8"),
-                        f"Content-Type: {content_type}\r\n\r\n".encode("utf-8"),
-                        fileobj.read(),
-                        b"\r\n",
-                    ]
-                )
-            chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
-            payload = b"".join(chunks)
-            headers["CONTENT_TYPE"] = f"multipart/form-data; boundary={boundary}"
-        return self.request("POST", path, body=payload, extra_environ=headers)
-
-    def request(
-        self,
-        method: str,
-        path: str,
-        body: bytes = b"",
-        extra_environ: dict[str, str] | None = None,
-    ) -> TestResponse:
-        environ: dict[str, Any] = {}
-        setup_testing_defaults(environ)
-        parsed_path = path.split("?", 1)
-        environ["REQUEST_METHOD"] = method
-        environ["PATH_INFO"] = parsed_path[0]
-        environ["QUERY_STRING"] = parsed_path[1] if len(parsed_path) > 1 else ""
-        environ["wsgi.input"] = BytesIO(body)
-        environ["CONTENT_LENGTH"] = str(len(body))
-        for key, value in (extra_environ or {}).items():
-            environ[key] = value
-
-        status: dict[str, Any] = {}
-
-        def start_response(status_line: str, headers: list[tuple[str, str]]) -> None:
-            status["status_code"] = int(status_line.split(" ", 1)[0])
-            status["headers"] = dict(headers)
-
-        chunks = self.app(environ, start_response)
-        return TestResponse(status["status_code"], b"".join(chunks), status["headers"])
-
-
-class MiniApp:
-    def __init__(self, config: AppConfig, database: DisplayDatabase):
+class DisplayApp:
+    def __init__(self, config, database, token):
         self.config = config
         self.database = database
-        self.routes: list[tuple[str, re.Pattern[str], Handler]] = []
+        self.token = token
 
-    def route(self, method: str, pattern: str) -> Callable[[Handler], Handler]:
-        regex = re.compile(pattern)
+    def test_client(self):
+        return Client(self)
 
-        def decorator(handler: Handler) -> Handler:
-            self.routes.append((method.upper(), regex, handler))
-            return handler
+    def __call__(self, environ, start_response):
+        environ["wsgi.multithread"] = True
+        with Request(environ) as request:
+            try:
+                response = self.dispatch(request)
+            except HTTPException as exc:
+                response = error(exc.description, exc.code)
+                if isinstance(exc, RequestedRangeNotSatisfiable):
+                    response.headers["Content-Range"] = f"bytes */{exc.length}"
+            except Exception:
+                logging.exception("Display request failed")
+                response = error("Display request failed", 500)
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            return response(environ, start_response)
 
-        return decorator
-
-    def test_client(self) -> TestClient:
-        return TestClient(self)
-
-    def __call__(
-        self, environ: dict[str, Any], start_response: Callable[..., Any]
-    ) -> list[bytes]:
-        method = environ.get("REQUEST_METHOD", "GET").upper()
-        path = environ.get("PATH_INFO", "/")
-
-        try:
-            request = self._build_request(environ)
-            for candidate_method, regex, handler in self.routes:
-                if candidate_method != method:
-                    continue
-                match = regex.fullmatch(path)
-                if match:
-                    return handler(request, match).to_wsgi(start_response)
-
-            if method == "GET":
-                return self._serve_static(path).to_wsgi(start_response)
-
-            return HttpResponse.json({"error": "Not found"}, status_code=404).to_wsgi(
-                start_response
-            )
-        except Exception as error:  # pragma: no cover - emergency guard
-            return HttpResponse.json({"error": str(error)}, status_code=500).to_wsgi(
-                start_response
-            )
-
-    def _build_request(self, environ: dict[str, Any]) -> dict[str, Any]:
-        body_length = int(environ.get("CONTENT_LENGTH") or 0)
-        raw_body = environ["wsgi.input"].read(body_length) if body_length else b""
-        content_type = environ.get("CONTENT_TYPE", "")
-        request: dict[str, Any] = {
-            "method": environ.get("REQUEST_METHOD", "GET").upper(),
-            "path": environ.get("PATH_INFO", "/"),
-            "query": {
-                key: values[-1]
-                for key, values in parse_qs(environ.get("QUERY_STRING", "")).items()
-            },
-            "body": raw_body,
-            "json": None,
-            "files": {},
-        }
-
-        environ["wsgi.input"] = BytesIO(raw_body)
-        if content_type.startswith("application/json") and raw_body:
-            request["json"] = json.loads(raw_body.decode("utf-8"))
-        elif content_type.startswith("multipart/form-data"):
-            request["files"] = parse_multipart_files(raw_body, content_type)
-        return request
-
-    def _serve_static(self, path: str) -> HttpResponse:
-        if path == "/":
-            target = self.config.public_dir / "index.html"
-        else:
-            target = (self.config.public_dir / path.lstrip("/")).resolve()
-            if (
-                self.config.public_dir.resolve() not in target.parents
-                and target != self.config.public_dir.resolve()
+    def dispatch(self, request):
+        path = request.path
+        public = self.config.public_dir
+        if request.method not in {"GET", "HEAD"}:
+            supplied = request.headers.get("Authorization", "")
+            if not self.token or not hmac.compare_digest(
+                supplied.encode(), f"Bearer {self.token}".encode()
             ):
-                return HttpResponse.json({"error": "Not found"}, status_code=404)
+                return error("Invalid or missing operator token", 403)
+            if not (public / "events.json").is_file():
+                return error("Refresh the event listings first", 503)
+            if path == "/api/videos" and request.method == "POST":
+                return self.upload(request)
+            prefix = "/api/video-associations/"
+            if path.startswith(prefix) and request.method in {"PUT", "DELETE"}:
+                return self.associate(request, path[len(prefix):])
+            return error("Method not allowed", 405)
 
-        if not target.exists() or not target.is_file():
-            return HttpResponse.json({"error": "Not found"}, status_code=404)
+        if path == "/display-config.json":
+            return json_response({"mode": "slides", "videoAdmin": bool(self.token)})
+        if path in {"/api/events", "/api/slides"}:
+            source = public / ("events.json" if path == "/api/events" else "slides.json")
+            if not source.exists():
+                return error("Display has not been refreshed", 503)
+            payload = read_payload(source)
+            if path == "/api/events" and request.args.get("includeClasses") == "false":
+                items = [item for item in payload["items"] if not item.get("isClass")]
+                payload.update(items=items, total=len(items), includeClasses=False)
+            return json_response(payload)
+        if path == "/api/videos":
+            return json_response({"items": self.database.list_videos()})
+        if path == "/api/video-associations":
+            return json_response({"items": self.database.list_event_video_map()})
 
-        mime_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-        return HttpResponse(
-            status_code=200, body=target.read_bytes(), content_type=mime_type
+        target = (public / (path.lstrip("/") or "index.html")).resolve()
+        if not target.is_relative_to(public) or not target.is_file():
+            return error("Not found", 404)
+        mime = "text/javascript" if target.suffix in {".js", ".mjs"} else None
+        return send_file(target, request.environ, mimetype=mime, conditional=True)
+
+    def publish(self, result, status=200):
+        slides = republish_slides_from_current_events(self.config, self.database)
+        return json_response(dict(result, slidesUpdated=True, slideTotal=slides["total"]), status)
+
+    def associate(self, request, event_id):
+        request.max_content_length = 4096
+        if not event_id or "/" in event_id:
+            return error("Invalid event ID", 400)
+        if request.method == "DELETE":
+            self.database.clear_event_video(event_id)
+            return self.publish({"eventId": event_id, "cleared": True})
+        payload = request.get_json()
+        video_id = payload.get("videoId") if isinstance(payload, dict) else None
+        if not isinstance(video_id, str) or video_id not in self.database.get_video_map():
+            return error("Unknown video", 400)
+        events = read_payload(self.config.public_dir / "events.json")
+        if not any(item.get("id") == event_id for item in events["items"]):
+            return error("Unknown event", 400)
+        self.database.set_event_video(event_id=event_id, video_id=video_id)
+        return self.publish({"eventId": event_id, "videoId": video_id})
+
+    def upload(self, request):
+        request.max_content_length = MAX_UPLOAD
+        request.max_form_parts = 1
+        size = request.content_length
+        if not size:
+            return error("Upload length required", 411)
+        if size > MAX_UPLOAD:
+            return error("Upload exceeds 256 MiB", 413)
+        # Werkzeug spools multipart files to disk. Allow for both spool and final copy.
+        if shutil.disk_usage(self.config.video_dir).free < 2 * size + DISK_RESERVE:
+            return error("Insufficient space for this video", 507)
+        file = request.files.get("file")
+        if not file or not file.filename:
+            return error("A video is required", 400)
+        filename = Path(secure_filename(file.filename))
+        suffix = filename.suffix.lower()
+        if not matches_video(file, suffix):
+            return error("Choose an MP4, WebM or Ogg Theora video", 415)
+
+        digest = hashlib.sha256()
+        output = tempfile.NamedTemporaryFile(dir=self.config.data_dir, delete=False)
+        temporary = Path(output.name)
+        try:
+            with output:
+                while chunk := file.stream.read(128 * 1024):
+                    digest.update(chunk)
+                    output.write(chunk)
+            key = digest.hexdigest()[:24]
+            stored_name = f"{filename.stem[:80]}-{key}{suffix}"
+            temporary.replace(self.config.video_dir / stored_name)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+        video_id = f"video-{key}"
+        src = f"./cache/videos/{stored_name}"
+        self.database.save_video(
+            video_id=video_id, title=filename.stem.replace("-", " ").replace("_", " ").title(),
+            filename=stored_name, storage_path=src, mime_type=file.mimetype, duration_seconds=None,
         )
+        return self.publish({"video": {"id": video_id, "src": src, "title": filename.stem}}, 201)
 
 
-def get_header_parameter(value: str, parameter_name: str) -> str | None:
-    match = re.search(rf'{parameter_name}=(?:"([^"]*)"|([^;]+))', value)
-    if not match:
-        return None
-    return (match.group(1) or match.group(2) or "").strip()
-
-
-def parse_multipart_files(
-    raw_body: bytes, content_type: str
-) -> dict[str, dict[str, Any]]:
-    boundary = get_header_parameter(content_type, "boundary")
-    if not boundary:
-        return {}
-
-    files: dict[str, dict[str, Any]] = {}
-    boundary_bytes = f"--{boundary}".encode("utf-8")
-    for part in raw_body.split(boundary_bytes):
-        if not part or part.startswith(b"--"):
-            continue
-        if part.startswith(b"\r\n"):
-            part = part[2:]
-        if part.endswith(b"\r\n"):
-            part = part[:-2]
-        if b"\r\n\r\n" not in part:
-            continue
-
-        header_bytes, data = part.split(b"\r\n\r\n", 1)
-        header_lines = header_bytes.decode("utf-8", errors="replace").split("\r\n")
-        headers: dict[str, str] = {}
-        for line in header_lines:
-            if ":" not in line:
-                continue
-            key, value = line.split(":", 1)
-            headers[key.strip().lower()] = value.strip()
-
-        disposition = headers.get("content-disposition", "")
-        field_name = get_header_parameter(disposition, "name")
-        filename = get_header_parameter(disposition, "filename")
-        if not field_name or filename is None:
-            continue
-
-        if data.endswith(b"\r\n"):
-            data = data[:-2]
-        files[field_name] = {
-            "filename": filename,
-            "content_type": headers.get("content-type", "application/octet-stream"),
-            "data": data,
-        }
-
-    return files
-
-
-def load_json_file(path: Path, fallback: Any) -> Any:
-    if not path.exists():
-        return fallback
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def republish_slides_from_current_events(
-    config: AppConfig, database: DisplayDatabase
-) -> dict[str, Any]:
-    events_payload = load_json_file(
-        config.public_dir / "events.json", {"items": [], "includeClasses": True}
-    )
-    _events_payload, slides_payload = build_output_payloads(
-        events_payload.get("items", []),
-        videos=database.get_video_map(),
-        associations=database.list_event_video_map(),
-        include_classes=bool(events_payload.get("includeClasses", True)),
-    )
-    (config.public_dir / "slides.json").write_text(
-        json.dumps(slides_payload, indent=2), encoding="utf-8"
-    )
-    return slides_payload
-
-
-def create_app(root_dir: Path | str) -> MiniApp:
-    config = AppConfig.from_root(Path(root_dir))
-    for directory in (
-        config.public_dir,
-        config.video_dir,
-        config.image_dir,
-        config.qr_dir,
-        config.data_dir,
-    ):
+def create_app(root_dir: Path | str) -> DisplayApp:
+    config = AppConfig.from_root(Path(root_dir).resolve())
+    for directory in (config.video_dir, config.image_dir, config.qr_dir, config.data_dir):
         directory.mkdir(parents=True, exist_ok=True)
-
     database = DisplayDatabase(config.database_path)
     database.initialize()
-    app = MiniApp(config, database)
-
-    @app.route("GET", r"/api/events")
-    def api_events(
-        request: dict[str, Any], _match: re.Match[str] | None
-    ) -> HttpResponse:
-        payload = load_json_file(
-            config.public_dir / "events.json", {"items": [], "includeClasses": False}
-        )
-        include_classes = request["query"].get("includeClasses")
-        if include_classes == "false":
-            payload["items"] = [
-                item for item in payload.get("items", []) if not item.get("isClass")
-            ]
-            payload["total"] = len(payload["items"])
-            payload["includeClasses"] = False
-        return HttpResponse.json(payload)
-
-    @app.route("GET", r"/api/slides")
-    def api_slides(
-        _request: dict[str, Any], _match: re.Match[str] | None
-    ) -> HttpResponse:
-        payload = load_json_file(
-            config.public_dir / "slides.json", {"slides": [], "total": 0}
-        )
-        return HttpResponse.json(payload)
-
-    @app.route("GET", r"/api/videos")
-    def api_videos(
-        _request: dict[str, Any], _match: re.Match[str] | None
-    ) -> HttpResponse:
-        return HttpResponse.json({"items": database.list_videos()})
-
-    @app.route("GET", r"/api/video-associations")
-    def api_video_associations(
-        _request: dict[str, Any], _match: re.Match[str] | None
-    ) -> HttpResponse:
-        return HttpResponse.json({"items": database.list_event_video_map()})
-
-    @app.route("POST", r"/api/videos")
-    def api_upload_video(
-        request: dict[str, Any], _match: re.Match[str] | None
-    ) -> HttpResponse:
-        file_info = request["files"].get("file")
-        if not file_info:
-            return HttpResponse.json({"error": "file is required"}, status_code=400)
-
-        filename = Path(file_info["filename"]).name
-        file_hash = hashlib.sha1(file_info["data"]).hexdigest()[:8]
-        stored_name = (
-            f"{Path(filename).stem}-{file_hash}{Path(filename).suffix.lower()}"
-        )
-        destination = config.video_dir / stored_name
-        destination.write_bytes(file_info["data"])
-        video_id = f"video-{file_hash}"
-        storage_path = f"./cache/videos/{stored_name}"
-
-        database.save_video(
-            video_id=video_id,
-            title=Path(filename).stem.replace("-", " ").replace("_", " ").title(),
-            filename=stored_name,
-            storage_path=storage_path,
-            mime_type=file_info["content_type"],
-            duration_seconds=None,
-        )
-        slides_payload = republish_slides_from_current_events(config, database)
-        return HttpResponse.json(
-            {
-                "video": {
-                    "id": video_id,
-                    "src": storage_path,
-                    "title": Path(filename).stem,
-                },
-                "slidesUpdated": True,
-                "slideTotal": slides_payload["total"],
-            },
-            status_code=201,
-        )
-
-    @app.route("PUT", r"/api/video-associations/(?P<event_id>[^/]+)")
-    def api_set_association(
-        request: dict[str, Any], match: re.Match[str] | None
-    ) -> HttpResponse:
-        payload = request.get("json") or {}
-        video_id = payload.get("videoId")
-        if not video_id:
-            return HttpResponse.json({"error": "videoId is required"}, status_code=400)
-        event_id = match.group("event_id") if match else ""
-        database.set_event_video(event_id=event_id, video_id=video_id)
-        slides_payload = republish_slides_from_current_events(config, database)
-        return HttpResponse.json(
-            {
-                "eventId": event_id,
-                "videoId": video_id,
-                "slidesUpdated": True,
-                "slideTotal": slides_payload["total"],
-            }
-        )
-
-    @app.route("DELETE", r"/api/video-associations/(?P<event_id>[^/]+)")
-    def api_clear_association(
-        _request: dict[str, Any], match: re.Match[str] | None
-    ) -> HttpResponse:
-        event_id = match.group("event_id") if match else ""
-        database.clear_event_video(event_id)
-        slides_payload = republish_slides_from_current_events(config, database)
-        return HttpResponse.json(
-            {
-                "eventId": event_id,
-                "cleared": True,
-                "slidesUpdated": True,
-                "slideTotal": slides_payload["total"],
-            }
-        )
-
-    return app
+    return DisplayApp(config, database, os.getenv("ACW_OPERATOR_TOKEN", "").strip())
 
 
 class ThreadedWSGIServer(ThreadingMixIn, WSGIServer):
@@ -464,13 +209,9 @@ class ThreadedWSGIServer(ThreadingMixIn, WSGIServer):
 
 def main() -> None:
     app = create_app(Path.cwd())
-
-    def threaded_app(environ, start_response):
-        environ["wsgi.multithread"] = True
-        return app(environ, start_response)
-
-    with make_server("0.0.0.0", 8080, threaded_app, server_class=ThreadedWSGIServer) as server:
-        print("Serving ACW display on http://0.0.0.0:8080")
+    host = os.getenv("ACW_BIND", "127.0.0.1")
+    with make_server(host, 8080, app, server_class=ThreadedWSGIServer) as server:
+        print(f"Serving ACW display on http://{host}:8080")
         server.serve_forever()
 
 

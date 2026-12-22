@@ -555,6 +555,14 @@ code {
   gap: 1rem;
 }
 
+#operatorToken {
+  margin-left: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  font: inherit;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+}
+
 .video-admin-header {
   display: flex;
   justify-content: space-between;
@@ -940,3 +948,5 @@ code {
     grid-template-columns: 1fr;
   }
 }
+
+[hidden] { display: none !important; }

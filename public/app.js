@@ -1,3 +1,4 @@
+import { loadFeed } from "./feed.mjs";
 import { buildAssociationViewModel } from "./video-admin-model.mjs";
 
 const params = new URLSearchParams(window.location.search);
@@ -6,11 +7,8 @@ const showRemoteImages = params.get("showImages") === "true";
 const defaultIncludeClasses = storedPreference === null
   ? params.get("includeClasses") !== "false"
   : storedPreference === "true";
-const isFileProtocol = window.location.protocol === "file:";
-const isLocalServer = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
-const dataMode = isFileProtocol ? "preview" : (isLocalServer ? "server" : "static");
-const apiOrigin = isLocalServer ? window.location.origin : "http://localhost:8080";
-const managementApiOrigin = window.location.origin;
+const adminPanel = document.querySelector(".video-admin");
+const operatorToken = document.querySelector("#operatorToken");
 const assetBase = window.location.href;
 const fullscreenThemeStorageKey = "fullscreenTheme";
 const viewModeStorageKey = "eventPreviewViewMode";
@@ -110,25 +108,23 @@ if (videoUploadForm && videoUploadInput) {
   });
 }
 
-function buildApiUrl(force = false) {
-  const apiUrl = new URL("/api/events", apiOrigin);
-  apiUrl.searchParams.set("includeClasses", String(state.includeClasses));
-  if (force) {
-    apiUrl.searchParams.set("_", Date.now().toString());
-  }
-  return apiUrl.toString();
-}
-
-function buildStaticDataUrl(force = false) {
-  const dataUrl = new URL("./events.json", window.location.href);
-  if (force) {
-    dataUrl.searchParams.set("_", Date.now().toString());
-  }
-  return dataUrl.toString();
-}
-
 function buildManagementUrl(pathname) {
-  return new URL(pathname, managementApiOrigin).toString();
+  return new URL("." + pathname, window.location.href);
+}
+
+async function changeVideo(path, options) {
+  const token = operatorToken.value.trim();
+  if (!token) throw new Error("Enter the operator token first.");
+  const response = await fetch(buildManagementUrl(path), {
+    ...options,
+    redirect: "error",
+    headers: { ...options.headers, Authorization: `Bearer ${token}` }
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error.error || `Request failed with ${response.status}`);
+  }
+  return response.json();
 }
 
 function normalizeAssetUrl(value) {
@@ -278,86 +274,6 @@ function buildPoster(card, item) {
   posterMeta.textContent = getPosterMeta(item);
 }
 
-function getFallbackItems() {
-  return [
-    {
-      title: "Wired",
-      category: "Theatre and Performance",
-      isClass: false,
-      dateText: "16 Apr 2026",
-      startTime: "7pm",
-      cost: "\u00A312",
-      status: "",
-      meta: ["Suitable for ages 11+"],
-      link: "https://www.sunderlandculture.org.uk/arts-centre-washington/whats-on/"
-    },
-    {
-      title: "10CCLO",
-      category: "Music",
-      isClass: false,
-      dateText: "17 - 18 Apr 2026",
-      startTime: "7:30pm",
-      cost: "\u00A318",
-      status: "Limited Availability",
-      meta: ["Live music performance"],
-      link: "https://www.sunderlandculture.org.uk/arts-centre-washington/whats-on/"
-    },
-    {
-      title: "Patrick Monahan - The Good, The Pat & The Ugly",
-      category: "Comedy",
-      isClass: false,
-      dateText: "24 Apr 2026",
-      startTime: "8pm",
-      cost: "\u00A316",
-      status: "",
-      meta: ["Stand-up comedy night"],
-      link: "https://www.sunderlandculture.org.uk/arts-centre-washington/whats-on/"
-    },
-    {
-      title: "Mr Drayton's Rock Docs: Purple Rain",
-      category: "Films",
-      isClass: false,
-      dateText: "22 Apr 2026",
-      startTime: "2pm",
-      cost: "\u00A37",
-      status: "",
-      meta: ["Film screening"],
-      link: "https://www.sunderlandculture.org.uk/arts-centre-washington/whats-on/"
-    },
-    {
-      title: "Present Continuous, Present Imperfect",
-      category: "Exhibitions",
-      isClass: false,
-      dateText: "15 - 25 Apr 2026",
-      cost: "Free",
-      status: "Free",
-      meta: ["Gallery exhibition"],
-      link: "https://www.sunderlandculture.org.uk/arts-centre-washington/whats-on/"
-    },
-    {
-      title: "Summer Craft & Makers Fair",
-      category: "Special Events",
-      isClass: false,
-      dateText: "18 Jul 2026",
-      cost: "Free",
-      status: "Free",
-      meta: ["Venue-wide special event"],
-      link: "https://www.sunderlandculture.org.uk/arts-centre-washington/whats-on/"
-    },
-    {
-      title: "Creative Sketchbook Club",
-      category: "Adult Workshops and Activities",
-      isClass: true,
-      dateText: "20 Apr 2026",
-      startTime: "6pm",
-      cost: "\u00A38",
-      status: "",
-      meta: ["Weekly creative class"],
-      link: "https://www.sunderlandculture.org.uk/arts-centre-washington/whats-on/"
-    }
-  ];
-}
-
 function renderThemeOptions() {
   themeOptions.innerHTML = "";
 
@@ -440,37 +356,23 @@ async function fetchAssociations() {
 async function uploadVideo(file) {
   const formData = new FormData();
   formData.append("file", file);
-  const response = await fetch(buildManagementUrl("/api/videos"), { method: "POST", body: formData });
-  if (!response.ok) {
-    throw new Error(`Upload failed with ${response.status}`);
-  }
-  return response.json();
+  return changeVideo("/api/videos", { method: "POST", body: formData });
 }
 
-async function saveVideoAssociation(eventId, videoId) {
-  const response = await fetch(buildManagementUrl(`/api/video-associations/${encodeURIComponent(eventId)}`), {
+function saveVideoAssociation(eventId, videoId) {
+  return changeVideo(`/api/video-associations/${encodeURIComponent(eventId)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ videoId })
   });
-  if (!response.ok) {
-    throw new Error(`Save failed with ${response.status}`);
-  }
-  return response.json();
 }
 
-async function clearVideoAssociation(eventId) {
-  const response = await fetch(buildManagementUrl(`/api/video-associations/${encodeURIComponent(eventId)}`), {
-    method: "DELETE"
-  });
-  if (!response.ok) {
-    throw new Error(`Clear failed with ${response.status}`);
-  }
-  return response.json();
+function clearVideoAssociation(eventId) {
+  return changeVideo(`/api/video-associations/${encodeURIComponent(eventId)}`, { method: "DELETE" });
 }
 
 function renderVideoAdmin() {
-  if (!videoAssociationList) {
+  if (adminPanel.hidden || !videoAssociationList) {
     return;
   }
 
@@ -488,10 +390,11 @@ function renderVideoAdmin() {
 
     const details = document.createElement("div");
     details.className = "video-association-event";
-    details.innerHTML = `
-      <strong>${row.title}</strong>
-      <span>${row.dateText}</span>
-    `;
+    const name = document.createElement("strong");
+    name.textContent = row.title;
+    const date = document.createElement("span");
+    date.textContent = row.dateText;
+    details.append(name, date);
 
     const controls = document.createElement("div");
     controls.className = "video-association-controls";
@@ -517,9 +420,11 @@ function renderVideoAdmin() {
         } else {
           await saveVideoAssociation(row.eventId, select.value);
         }
+        videoUploadStatus.textContent = "";
         state.associations = await fetchAssociations();
         renderVideoAdmin();
       } catch (error) {
+        renderVideoAdmin();
         videoUploadStatus.textContent = `Association update failed: ${error.message}`;
       } finally {
         article.dataset.busy = "false";
@@ -537,7 +442,7 @@ function renderVideoAdmin() {
 }
 
 async function loadVideoAdminData() {
-  if (isFileProtocol || !videoAssociationList) {
+  if (adminPanel.hidden || !videoAssociationList) {
     return;
   }
 
@@ -585,7 +490,7 @@ function renderPage() {
     meta.textContent = Array.isArray(item.meta) ? item.meta.join(" | ") : "";
     status.textContent = item.status || (item.isClass ? "Class or course" : "Upcoming event");
     status.classList.toggle("is-muted", !item.status);
-    link.href = item.link || "#";
+    link.href = /^https?:\/\//i.test(item.link) ? item.link : "#";
     buildPoster(card, item);
 
     const imageSource = normalizeAssetUrl(item.imageLocal)
@@ -620,43 +525,13 @@ async function loadEvents(force = false) {
   sourceStatus.textContent = force ? "Refreshing event data..." : "Loading event data...";
 
   try {
-    if (dataMode === "preview") {
-      throw new Error("Direct file mode");
-    }
-
-    const response = await fetch(
-      dataMode === "server" ? buildApiUrl(force) : buildStaticDataUrl(force),
-      { cache: "no-store" }
-    );
-    if (!response.ok) {
-      let message = `Request failed with ${response.status}`;
-      try {
-        const errorPayload = await response.json();
-        if (errorPayload?.error) {
-          message = errorPayload.error;
-        }
-      } catch {
-        // Ignore JSON parse failures and keep the status code message.
-      }
-      throw new Error(message);
-    }
-
-    const payload = await response.json();
-    renderPayload(
-      payload,
-      dataMode === "static"
-        ? (payload.sourceUrl ? `Published from ${new URL(payload.sourceUrl).host}` : "Published site data")
-        : (payload.sourceUrl ? `Live from ${new URL(payload.sourceUrl).host}` : "Live data loaded")
-    );
+    const { config, payload } = await loadFeed(false, state.includeClasses);
+    adminPanel.hidden = !config.videoAdmin;
+    renderPayload(payload, payload.lastError ? "Cached listings (refresh failed)" :
+      config.mode === "static" ? "Published site data" : "Server data loaded");
+    await loadVideoAdminData();
   } catch (error) {
-    const fallbackItems = getFallbackItems().filter((item) => state.includeClasses || !item.isClass);
-    renderPayload({
-      fetchedAt: null,
-      total: fallbackItems.length,
-      items: fallbackItems
-    }, dataMode === "preview"
-      ? "Preview data loaded from local file"
-      : `Live feed unavailable (${error.message}), showing preview data`);
+    sourceStatus.textContent = `Event data unavailable (${error.message})`;
   }
 }
 
@@ -671,5 +546,4 @@ renderViewModeOptions();
 applyViewMode();
 updateFullscreenLink();
 loadEvents();
-loadVideoAdminData();
 startRefreshLoop();

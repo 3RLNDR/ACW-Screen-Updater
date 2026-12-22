@@ -1,14 +1,11 @@
+import { loadFeed } from "./feed.mjs";
 import { getNextRenderableSlide } from "./slide-sequence.mjs";
 
 const params = new URLSearchParams(window.location.search);
-const isFileProtocol = window.location.protocol === "file:";
-const isLocalServer = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
-const forcedDataMode = document.body.dataset.displayMode;
-const dataMode = forcedDataMode || (isFileProtocol ? "preview" : (isLocalServer ? "server" : "static"));
+const preview = document.body.dataset.displayMode === "preview";
 const includeClasses = params.get("includeClasses") === "true";
 const slideDelayMs = Math.max(5000, Number.parseInt(params.get("delay") || "15000", 10) || 15000);
 const keepAliveMs = Math.max(15000, Number.parseInt(params.get("keepAliveMs") || "30000", 10) || 30000);
-const apiOrigin = window.location.origin;
 const assetBase = window.location.href;
 const fullscreenThemeStorageKey = "fullscreenTheme";
 const fullscreenTheme = params.get("theme") || localStorage.getItem(fullscreenThemeStorageKey) || "heritage";
@@ -46,23 +43,6 @@ const slideProgress = document.querySelector("#slideProgress");
 const slideProgressBar = document.querySelector("#slideProgressBar");
 const keepAlivePulse = document.querySelector("#keepAlivePulse");
 const keepAliveVideo = document.querySelector("#keepAliveVideo");
-
-function buildApiUrl(force = false) {
-  const apiUrl = new URL("/api/slides", apiOrigin);
-  apiUrl.searchParams.set("includeClasses", String(includeClasses));
-  if (force) {
-    apiUrl.searchParams.set("_", Date.now().toString());
-  }
-  return apiUrl.toString();
-}
-
-function buildStaticDataUrl(force = false) {
-  const dataUrl = new URL("./slides.json", window.location.href);
-  if (force) {
-    dataUrl.searchParams.set("_", Date.now().toString());
-  }
-  return dataUrl.toString();
-}
 
 function normalizeAssetUrl(value) {
   if (!value) {
@@ -254,10 +234,11 @@ function getFallbackItems() {
 }
 
 function toEventSlide(item) {
+  const id = item.id || JSON.stringify([item.link, item.title, item.dateText, item.startTime]);
   return {
     type: "event",
-    id: item.id || item.title || Math.random().toString(36).slice(2),
-    eventId: item.id || item.title || "",
+    id,
+    eventId: id,
     title: item.title,
     category: item.category,
     dateText: item.dateText,
@@ -489,7 +470,9 @@ function renderVideoSlide(index, slide) {
   };
 
   scheduleAdvance(durationMs);
+  const currentPlay = slideVideo.onended;
   slideVideo.play().catch(() => {
+    if (slideVideo.onended !== currentPlay) return;
     state.failedVideoIds.add(slide.id);
     advanceToNextSlide();
   });
@@ -551,44 +534,64 @@ function filterSlidesForDisplay(slides) {
     if (slide.type === "event") {
       return includeClasses || !slide.isClass;
     }
-    return eventVisibility.get(slide.eventId) !== false;
+    return eventVisibility.get(slide.eventId) === true;
   });
 }
 
-function renderPayload(payload) {
-  const payloadSlides = Array.isArray(payload.slides)
-    ? payload.slides
-    : (Array.isArray(payload.items) ? payload.items.map(toEventSlide) : []);
-  state.slides = filterSlidesForDisplay(payloadSlides);
-  if (!state.slides.length) {
-    state.slides = getFallbackItems().map(toEventSlide);
+function showNotice(message) {
+  stopCurrentPlayback();
+  for (const element of [slideVideo, slideImage, slidePoster, slideAvailability, slideDateNote, slideQrPanel]) {
+    element.hidden = true;
   }
-  renderSlide(0);
+  slideDetails.replaceChildren();
+  slideCategory.textContent = "";
+  slideCounter.textContent = "";
+  slideTitle.textContent = message;
+  slideDate.textContent = "Please check back soon.";
+  slideProgressBar.style.width = "0%";
 }
 
-async function loadSlides(force = false) {
+function renderPayload(payload) {
+  const previous = state.slides[state.currentIndex];
+  const wasSingle = state.slides.length === 1;
+  state.slides = filterSlidesForDisplay(payload.slides ?? payload.items.map(toEventSlide));
+  if (!state.slides.length) {
+    showNotice("No events to show");
+    return;
+  }
+
+  // A single video may be linked to several different events.
+  const index = state.slides.findIndex(slide => slide.type === previous?.type &&
+    slide.id === previous.id && slide.eventId === previous.eventId);
+  if (index < 0) {
+    renderSlide(0);
+    return;
+  }
+  state.currentIndex = index;
+  slideCounter.textContent = `${index + 1} / ${state.slides.length}`;
+  if (previous.type === "event" && (wasSingle !== (state.slides.length === 1) ||
+      JSON.stringify(previous) !== JSON.stringify(state.slides[index]))) {
+    renderSlide(index);
+  }
+}
+
+let loading = false;
+async function loadSlides() {
+  if (loading) return;
+  loading = true;
   try {
-    if (dataMode === "preview") {
-      throw new Error("Direct file mode");
-    }
-
-    const response = await fetch(
-      dataMode === "server" ? buildApiUrl(force) : buildStaticDataUrl(force),
-      { cache: "no-store" }
-    );
-    if (!response.ok) {
-      throw new Error(`Request failed with ${response.status}`);
-    }
-
-    renderPayload(await response.json());
+    const { payload } = await loadFeed(true, includeClasses);
+    renderPayload(payload);
   } catch {
-    renderPayload({ items: getFallbackItems() });
+    if (!state.slides.length) showNotice("Event listings temporarily unavailable");
+  } finally {
+    loading = false;
   }
 }
 
 function startRefreshLoop() {
   clearInterval(state.refreshTimer);
-  state.refreshTimer = setInterval(() => loadSlides(true), refreshMs);
+  state.refreshTimer = setInterval(loadSlides, refreshMs);
 }
 
 function emitKeepAlive() {
@@ -642,7 +645,11 @@ async function startKeepAliveVideo() {
   }
 }
 
-loadSlides();
-startRefreshLoop();
+if (preview) {
+  renderPayload({ items: getFallbackItems() });
+} else {
+  loadSlides();
+  startRefreshLoop();
+}
 startKeepAliveLoop();
 startKeepAliveVideo();

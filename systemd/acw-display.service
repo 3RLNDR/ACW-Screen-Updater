@@ -6,6 +6,7 @@ After=network.target
 WorkingDirectory=/opt/acw-screen-updater
 User=pi
 Group=pi
+EnvironmentFile=-/etc/acw-display.env
 ExecStart=/opt/acw-screen-updater/.venv/bin/python -m pi_display.web
 Restart=always
 

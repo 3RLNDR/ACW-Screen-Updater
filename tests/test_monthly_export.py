@@ -10,19 +10,10 @@ from pi_display.monthly_export import (
     build_render_spec,
     build_export_window,
     format_export_date_lines,
-    is_three_days_before_month_end,
     render_monthly_export_pack,
     run_monthly_export,
     select_export_events,
 )
-
-
-def test_is_three_days_before_month_end_true_for_may_28_2026():
-    assert is_three_days_before_month_end(date(2026, 5, 28)) is True
-
-
-def test_is_three_days_before_month_end_false_for_may_27_2026():
-    assert is_three_days_before_month_end(date(2026, 5, 27)) is False
 
 
 def test_build_export_window_covers_run_date_through_end_of_third_month():
