@@ -131,10 +131,6 @@ The [Pages workflow](.github/workflows/deploy-pages.yml) runs on pushes to `main
 
 To try the static build locally, run `python -m http.server 8000 --bind 127.0.0.1 --directory public`. Open the [dashboard](http://127.0.0.1:8000/) or [fullscreen display](http://127.0.0.1:8000/fullscreen.html). Check the refresh date because the tracked event snapshot may be outdated.
 
-## Manual slide export
-
-To generate a pack locally on Windows, refresh the listings first, then run `.\.venv\Scripts\python.exe -m pi_display.monthly_export`. This command clears and recreates `output/monthly-export/`. It uses the [PowerShell renderer](scripts/render-monthly-export-slide.ps1) to produce 16:9 and 4:3 JPEGs, a manifest and a ZIP. The selection window runs from today through the last day of the third following month. Local generation does not send email.
-
 ## Development checks
 
 With the virtual environment active and Node.js installed, run both suites from the project root. The commands below were checked with Python 3.12 and Node.js 24.
@@ -144,6 +140,6 @@ python -m pytest -q
 node --test tests/*.test.mjs
 ```
 
-[Pull request checks](.github/workflows/tests.yml) include browser tests. Install `playwright==1.66.1` with pip to include them locally. They use Edge on Windows and require `python -m playwright install chromium` on Linux. The manual export rendering tests require Windows. Without Playwright, pytest skips the browser module.
+[Pull request checks](.github/workflows/tests.yml) include browser tests. Install `playwright==1.66.1` with pip to include them locally. They use Edge on Windows and require `python -m playwright install chromium` on Linux. Without Playwright, pytest skips the browser module.
 
 For layout checks, follow [the preview instructions](TEST-VIEWING.md). The [backup server](backup-local-server/) is a historical reference.
