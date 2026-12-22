@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import tempfile
 import re
 import subprocess
 from datetime import datetime
@@ -161,7 +163,7 @@ def invoke_node_fetch(url: str, out_file: Path | None = None) -> bytes | str:
     arguments = ["node", str(fetch_helper), url]
     if out_file is not None:
         arguments.extend(["--out", str(out_file)])
-    completed = subprocess.run(arguments, check=True, capture_output=out_file is None)
+    completed = subprocess.run(arguments, check=True, capture_output=out_file is None, timeout=60)
     if out_file is not None:
         return b""
     return completed.stdout.decode("utf-8")
@@ -181,18 +183,50 @@ def get_web_content(url: str) -> str:
         return str(invoke_node_fetch(url))
 
 
+def valid_image_data(data: bytes) -> bool:
+    if data.startswith(b"\xff\xd8\xff"):
+        return data.endswith(b"\xff\xd9")
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return data.endswith(b"IEND\xaeB`\x82")
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return data.endswith(b";")
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return len(data) >= 12 and int.from_bytes(data[4:8], "little") + 8 == len(data)
+    return False
+
+
+def valid_image_file(path: Path) -> bool:
+    try:
+        return path.is_file() and valid_image_data(path.read_bytes())
+    except OSError:
+        return False
+
+
 def download_web_file(url: str, destination: Path) -> None:
     headers = {
-        "User-Agent": "Mozilla/5.0 (X11; Linux armv7l) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0 Safari/537.36",
+        "User-Agent": "Mozilla/5.0 (X11; Linux armv7l) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
         "Referer": SOURCE_URL,
     }
     destination.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(dir=destination.parent, suffix=".tmp")
+    os.close(descriptor)
+    temporary = Path(temporary_name)
     try:
-        response = requests.get(url, headers=headers, timeout=30)
-        response.raise_for_status()
-        destination.write_bytes(response.content)
-    except Exception:
-        invoke_node_fetch(url, destination)
+        try:
+            response = requests.get(url, headers=headers, timeout=30)
+            response.raise_for_status()
+            if not valid_image_data(response.content):
+                raise ValueError("Response is not a complete supported image")
+            temporary.write_bytes(response.content)
+        except Exception:
+            temporary.write_bytes(b"")
+            invoke_node_fetch(url, temporary)
+            if not valid_image_file(temporary):
+                raise ValueError("Downloaded file is not a complete supported image")
+        temporary.chmod(0o644)
+        temporary.replace(destination)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def save_image(config: Any, url: str | None) -> str | None:
@@ -201,7 +235,7 @@ def save_image(config: Any, url: str | None) -> str | None:
     ext = Path(urlparse(url).path).suffix or ".img"
     filename = f"{get_sha1_hex(url)}{ext.lower()}"
     destination = config.image_dir / filename
-    if not destination.exists():
+    if not valid_image_file(destination):
         download_web_file(url, destination)
     return f"cache/images/{filename}"
 
@@ -211,7 +245,7 @@ def save_qr_code(config: Any, url: str | None) -> str | None:
         return None
     filename = f"{get_sha1_hex(url)}.png"
     destination = config.qr_dir / filename
-    if destination.exists():
+    if valid_image_file(destination):
         return f"cache/qr/{filename}"
 
     providers = [
@@ -222,11 +256,10 @@ def save_qr_code(config: Any, url: str | None) -> str | None:
     for provider_url in providers:
         try:
             download_web_file(provider_url, destination)
-            if destination.exists():
+            if valid_image_file(destination):
                 return f"cache/qr/{filename}"
         except Exception:
-            if destination.exists():
-                destination.unlink(missing_ok=True)
+            continue
     return None
 
 

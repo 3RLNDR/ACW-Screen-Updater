@@ -8,9 +8,10 @@ from dataclasses import dataclass
 from email.generator import _make_boundary
 from io import BytesIO
 from pathlib import Path
+from socketserver import ThreadingMixIn
 from typing import Any, Callable
 from urllib.parse import parse_qs
-from wsgiref.simple_server import make_server
+from wsgiref.simple_server import WSGIServer, make_server
 from wsgiref.util import setup_testing_defaults
 
 from pi_display.config import AppConfig
@@ -452,9 +453,23 @@ def create_app(root_dir: Path | str) -> MiniApp:
     return app
 
 
+class ThreadedWSGIServer(ThreadingMixIn, WSGIServer):
+    daemon_threads = True
+
+    def get_request(self):
+        connection, address = super().get_request()
+        connection.settimeout(30)
+        return connection, address
+
+
 def main() -> None:
     app = create_app(Path.cwd())
-    with make_server("0.0.0.0", 8080, app) as server:
+
+    def threaded_app(environ, start_response):
+        environ["wsgi.multithread"] = True
+        return app(environ, start_response)
+
+    with make_server("0.0.0.0", 8080, threaded_app, server_class=ThreadedWSGIServer) as server:
         print("Serving ACW display on http://0.0.0.0:8080")
         server.serve_forever()
 
