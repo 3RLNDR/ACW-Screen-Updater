@@ -12,7 +12,7 @@
       <div>
         <p class="eyebrow">Arts Centre Washington</p>
         <h1>Upcoming events</h1>
-        <p class="subcopy">A static display view for the venue screen. It reads generated event data and can hide classes and courses when needed.</p>
+        <p class="subcopy">A live display view for the venue screen. Updates automatically and can hide classes and courses when needed.</p>
       </div>
       <div class="status-panel">
         <div>
@@ -40,32 +40,41 @@
         <span class="view-picker-label">Preview layout</span>
         <div id="viewModeOptions" class="view-mode-options"></div>
       </div>
-      <a class="button-link" id="fullscreenLink" href="./fullscreen.html?includeClasses=true">Open fullscreen display</a>
+      <a class="button-link" id="fullscreenLink" href="./fullscreen.html?includeClasses=false">Open fullscreen display</a>
       <a class="button-link" id="fullscreenAllLink" href="./fullscreen.html?includeClasses=true">Open fullscreen with classes</a>
       <div class="hosted-links">
         <span class="hosted-links-label">Bookmark this fullscreen URL</span>
-        <a id="fullscreenUrlDisplay" class="hosted-link" href="./fullscreen.html?includeClasses=true">./fullscreen.html?includeClasses=true</a>
+        <a id="fullscreenUrlDisplay" class="hosted-link" href="./fullscreen.html?includeClasses=false">./fullscreen.html?includeClasses=false</a>
       </div>
       <div class="theme-picker" aria-label="Fullscreen colour scheme">
         <span class="theme-picker-label">Fullscreen theme</span>
         <div id="themeOptions" class="theme-options"></div>
       </div>
-        <span class="hint">Tip: add <code>?includeClasses=false</code> for events only. This view reads from the generated <code>events.json</code> file.</span>
+        <span class="hint">Tip: add <code>?includeClasses=false</code> for events only. On GitHub Pages this view reads from <code>events.json</code>; the original live PowerShell version is kept in <code>backup-local-server</code>.</span>
     </section>
 
     <section class="board">
       <div class="page-meta">
         <div id="pageCounter">Page 1 of 1</div>
-        <div id="sourceStatus" role="status" aria-live="polite">Loading event data…</div>
-      </div>
-      <div id="eventListHeader" class="event-list-header" aria-label="Event list columns" hidden>
-        <span>Event</span>
-        <span>Date</span>
-        <span>Details</span>
-        <span>Status</span>
-        <span class="event-list-action">Action</span>
+        <div id="sourceStatus">Live from Sunderland Culture</div>
       </div>
       <div id="eventsGrid" class="events-grid" aria-live="polite"></div>
+    </section>
+
+    <section class="video-admin" aria-label="Promo video management">
+      <div class="video-admin-header">
+        <div>
+          <p class="eyebrow">Promo videos</p>
+          <h2>Associate videos with events</h2>
+          <p class="subcopy">Upload a hosted video and link it to an event so the fullscreen screen plays the video first, then the booking slide.</p>
+        </div>
+        <form id="videoUploadForm" class="video-upload-form">
+          <input id="videoUploadInput" name="file" type="file" accept="video/mp4,video/webm,video/ogg">
+          <button type="submit">Upload video</button>
+        </form>
+      </div>
+      <div id="videoUploadStatus" class="video-upload-status" aria-live="polite"></div>
+      <div id="videoAssociationList" class="video-association-list"></div>
     </section>
   </main>
 
@@ -83,20 +92,15 @@
         <div class="event-category"></div>
       </div>
       <div class="event-body">
-        <div class="event-name">
-          <h2 class="event-title"></h2>
-          <div class="event-category-inline"></div>
-        </div>
+        <div class="event-status"></div>
+        <h2 class="event-title"></h2>
         <p class="event-date"></p>
         <p class="event-meta"></p>
-        <div class="event-status"></div>
         <a class="event-link" target="_blank" rel="noreferrer">View event</a>
       </div>
     </article>
   </template>
 
-  <script src="./display-options.js"></script>
-  <script src="./event-loading.js"></script>
-  <script src="./app.js?v=20261219"></script>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>

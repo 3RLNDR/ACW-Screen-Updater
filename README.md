@@ -2,21 +2,47 @@
 
 This project powers an Arts Centre Washington event display.
 
-It runs as a static site from `public/`, suitable for GitHub Pages or any simple static web server.
+It supports three ways of running:
+
+- a Raspberry Pi-hosted Python service for production hosting, scheduled refreshes, and video management
+- a static site in `public/` for GitHub Pages
+- a live local PowerShell server for a Windows display machine
 
 The display pulls event information from the Sunderland Culture "What's On" page for Arts Centre Washington, normalises the event data, and shows it in two browser views:
 
 - `public/index.html` for a dashboard-style control view
 - `public/fullscreen.html` for a rotating full-screen venue display
+- locally hosted promo videos that can be associated with event entries
 
 ## What is in this repository
 
-The root project contains the static display and its data generator:
+The root project is now a hybrid working copy:
 
+- `pi_display/` contains the Pi-native scraper, publisher, SQLite storage, and local web service
 - `scripts/Generate-StaticEvents.ps1` builds a static `public/events.json` file and downloads event artwork into `public/cache/images/`
+- `Start-AcwDisplay.ps1` runs a local HTTP server with a live `/api/events` endpoint and local image caching
+- `systemd/` contains example service and timer units for Raspberry Pi deployment
 - `.github/workflows/deploy-pages.yml` publishes the `public/` folder to GitHub Pages
+- `backup-local-server/` keeps an older copy of the original local-server version as a fallback reference
+
+So this is not just a GitHub Pages project and not just a local server project. The root contains both flows.
 
 ## How the app works
+
+### Raspberry Pi production mode
+
+This is now the preferred production path.
+
+1. `python -m pi_display.refresh` scrapes the Sunderland Culture source and writes `public/events.json` plus `public/slides.json`
+2. The Pi-hosted service serves the dashboard, fullscreen view, cached images, QR codes, and uploaded promo videos
+3. Uploaded video metadata and event-to-video associations are stored in `data/acw-display.sqlite3`
+4. The dashboard can upload local promo videos and link them to events
+5. Video uploads and association changes immediately regenerate `public/slides.json` from the current event payload, without re-scraping the source site
+6. The fullscreen screen plays `video -> event` whenever an association exists
+
+### Static mode
+
+This is the GitHub Pages-friendly path.
 
 1. GitHub Actions runs `scripts/Generate-StaticEvents.ps1`
 2. The script scrapes the Sunderland Culture Arts Centre Washington page
@@ -26,6 +52,18 @@ The root project contains the static display and its data generator:
 6. GitHub Pages serves the `public/` folder
 
 In this mode the frontend reads from `events.json`.
+
+### Live local mode
+
+This is the Windows display-machine path.
+
+1. `Start-AcwDisplay.ps1` starts a small local HTTP server on `http://localhost:8080`
+2. The server scrapes Sunderland Culture on demand
+3. Results are cached in memory for the configured refresh window
+4. Remote images are cached locally under `cache/images/`
+5. The frontend reads live data from `/api/events`
+
+In this mode the local server also serves the files in `public/`.
 
 ## Views
 
@@ -39,27 +77,24 @@ In this mode the frontend reads from `events.json`.
 - controls for including or excluding classes and courses
 - links to the fullscreen display
 - a fullscreen theme picker
+- a promo-video upload and event association panel when served by the Pi app
 
 The page refreshes data every 5 minutes and also supports manual refresh.
-
-Both views validate event data before saving it in browser storage. If a refresh
-fails, the last saved events remain visible. The dashboard shows the connection
-status. Requests time out after 8 seconds per attempt and retry twice with
-backoff. An empty, valid event list displays no events.
 
 ### Fullscreen display
 
 `public/fullscreen.html` shows:
 
-- one event at a time
-- a rotating slideshow
+- one slide at a time
+- a rotating slideshow of event slides and optional video slides
 - event image or generated fallback poster artwork
+- locally hosted promo videos when configured
 - category, title, date, time, and price
 - theme-controlled fullscreen styling
 
 The default slide delay is 15 seconds, with a minimum allowed delay of 5 seconds.
 
-`public/test-output.html` is the static preview companion for layout checks and should be updated alongside visible UI changes to the display.
+`public/test-output.html` is the static preview companion for layout checks and should be updated alongside visible UI changes to the live display.
 
 ## URL options
 
@@ -72,16 +107,17 @@ The frontend supports a few useful query-string options:
 - `?theme=evergreen`
 - `?theme=spotlight`
 - `?delay=15000` sets the fullscreen slide duration in milliseconds
+- `?showImages=true` on the dashboard allows remote image URLs when available
 
 Defaults:
 
 - dashboard includes classes unless local storage says otherwise
-- fullscreen includes classes unless `includeClasses=false` is supplied
+- fullscreen excludes classes unless `includeClasses=true` is supplied
 - fullscreen theme defaults to `heritage`
 
 ## Data shape
 
-The static generator produces this payload shape:
+Both the static generator and the Pi publisher produce the same general event payload shape:
 
 - `fetchedAt`
 - `includeClasses`
@@ -105,53 +141,62 @@ Each event item includes fields such as:
 - `imageLocal`
 - `qrLocal`
 
-## Static video playlist
+The Pi flow also generates `public/slides.json`, where each entry has a `type` of either `event` or `video`. The Pi web service rewrites this file after a video upload, event-video association update, or association clear so `/api/slides` reflects operator changes straight away.
 
-Promo videos can be played at the end of the fullscreen slideshow without a server or third-party video host.
-
-Add compressed MP4 files to:
-
-```text
-public/cache/videos/
-```
-
-Then list them in [public/screen-config.txt](public/screen-config.txt):
-
-```json
-{
-  "videos": [
-    {
-      "title": "Season Trailer",
-      "src": "cache/videos/season-trailer.mp4",
-      "durationSeconds": 30
-    }
-  ]
-}
-```
-
-The fullscreen view shows all visible event slides first, then each configured video, then loops back to the first event. Keep videos short and compressed; this repo-hosted approach is intended for a small number of venue promo clips, not a large video library.
-
-The fullscreen page loads the video configuration independently of events and
-retains the last valid configuration if loading fails.
-
-### Offline display
-
-On HTTPS or localhost, a service worker caches the dashboard and fullscreen
-page shell after the first online visit. The browser can then reopen the display
-offline using saved events. Artwork and video files are not included in the
-offline shell cache. Browser storage must remain enabled and intact. Plain HTTP
-on a LAN does not support service workers, so serve over HTTPS or localhost for
-offline page reopening.
-
-## Tests
-
-Run the Node.js test suite with:
-
-```powershell
-node --test --test-isolation=none tests/*.test.mjs
-```
+Video-management API responses include `slidesUpdated: true` and `slideTotal` when an upload or association change successfully republishes the slideshow.
 
 ## Running locally
+
+Important: the Raspberry Pi-hosted version is now the primary production deployment target. GitHub Pages remains useful as a static fallback preview, and the local PowerShell server is intended as a testing and validation environment for the display experience.
+
+### Option 1: run the Raspberry Pi-style Python service
+
+From the project root:
+
+```powershell
+python -m pi_display.refresh
+python -m pi_display.web
+```
+
+Then open:
+
+- `http://localhost:8080/`
+- `http://localhost:8080/fullscreen.html?includeClasses=false`
+
+This path enables:
+
+- generated `events.json` and `slides.json`
+- local video uploads under `public/cache/videos/`
+- SQLite-backed event-to-video associations in `data/acw-display.sqlite3`
+- the dashboard video-management UI
+- immediate `slides.json` republishing after video upload, association, or clearing an association
+
+### Option 2: run the live local PowerShell server
+
+From the project root:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Start-AcwDisplay.ps1
+```
+
+Optional parameters:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Start-AcwDisplay.ps1 -Port 8080 -RefreshMinutes 15
+```
+
+Then open:
+
+- `http://localhost:8080/`
+- `http://localhost:8080/fullscreen.html?includeClasses=false`
+
+There is also a helper launcher:
+
+- `Run-Live-Display.bat`
+
+Important: that batch file currently hardcodes `C:\Users\chris\Documents\ACW Screen Updater`. If the repo lives somewhere else, update the path before using it.
+
+### Option 3: generate static data locally
 
 Run:
 
@@ -163,7 +208,6 @@ This writes:
 
 - `public/events.json`
 - `public/cache/images/*`
-- `public/cache/qr/*`
 
 Then serve `public/` through any local web server.
 
@@ -181,7 +225,39 @@ Important: opening the HTML files directly with `file://` does not load real eve
 
 ## Deployment
 
-GitHub Pages deployment is defined in [.github/workflows/deploy-pages.yml](.github/workflows/deploy-pages.yml).
+### Raspberry Pi deployment
+
+Install dependencies:
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+The example `systemd/` units can be copied into `/etc/systemd/system/`:
+
+- `systemd/acw-display.service`
+- `systemd/acw-refresh.service`
+- `systemd/acw-refresh.timer`
+
+Typical enable flow on the Pi:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now acw-display.service
+sudo systemctl enable --now acw-refresh.timer
+```
+
+Operator workflow:
+
+1. Open the dashboard on the Pi-hosted service.
+2. Upload a promo video file.
+3. Choose the matching event from the association list.
+4. The service rewrites `public/slides.json` immediately from the existing event payload plus the latest video associations.
+5. Open or refresh the fullscreen URL and confirm the video plays before the event slide.
+
+Association changes do not trigger a fresh website scrape. Run `python -m pi_display.refresh` or wait for `acw-refresh.timer` when the event list itself needs to be updated.
+
+GitHub Pages deployment is defined in [deploy-pages.yml](/C:/Users/chris/Documents/ACW%20Screen%20Updater/.github/workflows/deploy-pages.yml).
 
 The workflow:
 
@@ -197,21 +273,57 @@ To use Pages:
 2. In the repository settings, set Pages to use `GitHub Actions`.
 3. Let the workflow publish the `public/` folder.
 
+### Monthly slide export email
+
+The repository also includes a scheduled GitHub Actions workflow that prepares a monthly ZIP of upcoming event slides in:
+
+- `16:9`
+- `4:3`
+
+The workflow:
+
+- runs daily
+- exits unless it is three days before month-end
+- supports manual runs through `workflow_dispatch`
+- uploads an export artifact
+- emails a download link to the configured recipient
+
+It runs on `windows-latest` because the current JPG renderer uses a Windows-native PowerShell image composition path.
+
+Required secrets:
+
+- `EXPORT_EMAIL_TO`
+- `EXPORT_EMAIL_FROM`
+- `EXPORT_SMTP_HOST`
+- `EXPORT_SMTP_PORT`
+- `EXPORT_SMTP_USERNAME`
+- `EXPORT_SMTP_PASSWORD`
+
+The email download link currently points to the GitHub Actions run page for the export run, where the uploaded artifact can be downloaded.
+
 ## Key files
 
-- [README.md](README.md)
-- [scripts/Generate-StaticEvents.ps1](scripts/Generate-StaticEvents.ps1)
-- [public/index.html](public/index.html)
-- [public/app.js](public/app.js)
-- [public/fullscreen.html](public/fullscreen.html)
-- [public/fullscreen.js](public/fullscreen.js)
-- [public/styles.css](public/styles.css)
-- [public/events.json](public/events.json)
-- [public/screen-config.txt](public/screen-config.txt)
+- [README.md](/C:/Users/chris/Documents/ACW%20Screen%20Updater/README.md)
+- [pi_display/](/C:/Users/chris/Documents/ACW%20Screen%20Updater/pi_display)
+- [Start-AcwDisplay.ps1](/C:/Users/chris/Documents/ACW%20Screen%20Updater/Start-AcwDisplay.ps1)
+- [Run-Live-Display.bat](/C:/Users/chris/Documents/ACW%20Screen%20Updater/Run-Live-Display.bat)
+- [scripts/Generate-StaticEvents.ps1](/C:/Users/chris/Documents/ACW%20Screen%20Updater/scripts/Generate-StaticEvents.ps1)
+- [public/index.html](/C:/Users/chris/Documents/ACW%20Screen%20Updater/public/index.html)
+- [public/app.js](/C:/Users/chris/Documents/ACW%20Screen%20Updater/public/app.js)
+- [public/fullscreen.html](/C:/Users/chris/Documents/ACW%20Screen%20Updater/public/fullscreen.html)
+- [public/fullscreen.js](/C:/Users/chris/Documents/ACW%20Screen%20Updater/public/fullscreen.js)
+- [public/styles.css](/C:/Users/chris/Documents/ACW%20Screen%20Updater/public/styles.css)
+- [public/events.json](/C:/Users/chris/Documents/ACW%20Screen%20Updater/public/events.json)
+- [public/slides.json](/C:/Users/chris/Documents/ACW%20Screen%20Updater/public/slides.json)
+- [systemd/](/C:/Users/chris/Documents/ACW%20Screen%20Updater/systemd)
+- [backup-local-server/](/C:/Users/chris/Documents/ACW%20Screen%20Updater/backup-local-server)
 
 ## Notes and limitations
 
 - The scraper depends on the current HTML structure of the Sunderland Culture site. If that markup changes, parsing may need to be updated.
-- The display only updates when the static generation workflow runs, or when `scripts/Generate-StaticEvents.ps1` is run locally.
-- Video playlist updates require committing the MP4 file and [public/screen-config.txt](public/screen-config.txt), then letting GitHub Pages redeploy.
+- Video uploads and association changes republish `public/slides.json` from the currently generated `public/events.json`; they do not scrape for new events.
+- The static GitHub Pages version is not live in the server sense. It only updates when the generation workflow runs.
+- The live local server only supports `GET` requests.
+- The live server exposes `GET /api/events` and `GET /health`.
+- The live server stores its log in `server.log`.
 - Some older sample data in the frontend fallback arrays still contains mis-encoded pound signs (`Â£`), but the live/static data pipeline includes logic to normalise currency display.

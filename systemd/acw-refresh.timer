@@ -1,0 +1,10 @@
+[Unit]
+Description=Schedule ACW display refresh
+
+[Timer]
+OnCalendar=*-*-* 06:00:00 UTC
+Persistent=true
+Unit=acw-refresh.service
+
+[Install]
+WantedBy=timers.target

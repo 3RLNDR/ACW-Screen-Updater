@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh ACW display data
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/acw-screen-updater
+User=pi
+Group=pi
+ExecStart=/opt/acw-screen-updater/.venv/bin/python -m pi_display.refresh

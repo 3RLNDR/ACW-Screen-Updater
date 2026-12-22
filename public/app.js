@@ -1,14 +1,16 @@
+import { buildAssociationViewModel } from "./video-admin-model.mjs";
+
 const params = new URLSearchParams(window.location.search);
-const { buildFullscreenUrl, shouldIncludeClasses } = window.AcwDisplayOptions;
-const storage = window.AcwEventLoading.safeStorage();
-const { createEventLoader, resolveAssetUrl } = window.AcwEventLoading;
-window.AcwEventLoading.registerOfflineShell();
-const storedPreference = storage.getItem("includeClasses");
+const storedPreference = localStorage.getItem("includeClasses");
+const showRemoteImages = params.get("showImages") === "true";
 const defaultIncludeClasses = storedPreference === null
-  ? shouldIncludeClasses(params)
+  ? params.get("includeClasses") !== "false"
   : storedPreference === "true";
 const isFileProtocol = window.location.protocol === "file:";
-const dataMode = isFileProtocol ? "preview" : "static";
+const isLocalServer = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+const dataMode = isFileProtocol ? "preview" : (isLocalServer ? "server" : "static");
+const apiOrigin = isLocalServer ? window.location.origin : "http://localhost:8080";
+const managementApiOrigin = window.location.origin;
 const assetBase = window.location.href;
 const fullscreenThemeStorageKey = "fullscreenTheme";
 const viewModeStorageKey = "eventPreviewViewMode";
@@ -16,19 +18,19 @@ const supportedViewModes = ["card", "list"];
 
 const state = {
   includeClasses: defaultIncludeClasses,
-  fullscreenTheme: params.get("theme") || storage.getItem(fullscreenThemeStorageKey) || "heritage",
+  fullscreenTheme: params.get("theme") || localStorage.getItem(fullscreenThemeStorageKey) || "heritage",
   viewMode: supportedViewModes.includes(params.get("view"))
     ? params.get("view")
-    : (supportedViewModes.includes(storage.getItem(viewModeStorageKey))
-      ? storage.getItem(viewModeStorageKey)
+    : (supportedViewModes.includes(localStorage.getItem(viewModeStorageKey))
+      ? localStorage.getItem(viewModeStorageKey)
       : "card"),
   items: [],
+  videos: [],
+  associations: {},
   refreshTimer: null
 };
 
 const refreshMs = 5 * 60 * 1000;
-const eventLoader = createEventLoader({ url: buildStaticDataUrl(), storage });
-let eventsRequest = null;
 
 const includeClassesToggle = document.querySelector("#includeClassesToggle");
 const refreshButton = document.querySelector("#refreshButton");
@@ -38,13 +40,16 @@ const eventCount = document.querySelector("#eventCount");
 const pageCounter = document.querySelector("#pageCounter");
 const sourceStatus = document.querySelector("#sourceStatus");
 const eventsGrid = document.querySelector("#eventsGrid");
-const eventListHeader = document.querySelector("#eventListHeader");
 const template = document.querySelector("#eventCardTemplate");
 const fullscreenLink = document.querySelector("#fullscreenLink");
 const fullscreenAllLink = document.querySelector("#fullscreenAllLink");
 const fullscreenUrlDisplay = document.querySelector("#fullscreenUrlDisplay");
 const themeOptions = document.querySelector("#themeOptions");
 const viewModeOptions = document.querySelector("#viewModeOptions");
+const videoUploadForm = document.querySelector("#videoUploadForm");
+const videoUploadInput = document.querySelector("#videoUploadInput");
+const videoUploadStatus = document.querySelector("#videoUploadStatus");
+const videoAssociationList = document.querySelector("#videoAssociationList");
 
 const fullscreenThemes = [
   { id: "heritage", label: "Heritage", preview: ["#f3ede4", "#b14b2d"] },
@@ -76,17 +81,43 @@ includeClassesToggle.checked = state.includeClasses;
 
 includeClassesToggle.addEventListener("change", () => {
   state.includeClasses = includeClassesToggle.checked;
-  storage.setItem("includeClasses", String(state.includeClasses));
-  updateFullscreenLink();
-  const payload = eventLoader.getCurrent();
-  if (payload) renderPayload(payload, sourceStatus.textContent);
-  else if (dataMode === "preview") renderPayload({ items: getFallbackItems() }, "Local preview data");
+  localStorage.setItem("includeClasses", String(state.includeClasses));
   loadEvents();
 });
 
 refreshButton.addEventListener("click", () => {
   loadEvents(true);
 });
+
+if (videoUploadForm && videoUploadInput) {
+  videoUploadForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const file = videoUploadInput.files?.[0];
+    if (!file) {
+      videoUploadStatus.textContent = "Choose a video file first.";
+      return;
+    }
+
+    videoUploadStatus.textContent = `Uploading ${file.name}...`;
+    try {
+      await uploadVideo(file);
+      videoUploadStatus.textContent = `${file.name} uploaded.`;
+      videoUploadForm.reset();
+      await loadVideoAdminData();
+    } catch (error) {
+      videoUploadStatus.textContent = `Upload failed: ${error.message}`;
+    }
+  });
+}
+
+function buildApiUrl(force = false) {
+  const apiUrl = new URL("/api/events", apiOrigin);
+  apiUrl.searchParams.set("includeClasses", String(state.includeClasses));
+  if (force) {
+    apiUrl.searchParams.set("_", Date.now().toString());
+  }
+  return apiUrl.toString();
+}
 
 function buildStaticDataUrl(force = false) {
   const dataUrl = new URL("./events.json", window.location.href);
@@ -96,14 +127,26 @@ function buildStaticDataUrl(force = false) {
   return dataUrl.toString();
 }
 
+function buildManagementUrl(pathname) {
+  return new URL(pathname, managementApiOrigin).toString();
+}
+
 function normalizeAssetUrl(value) {
-  return resolveAssetUrl(value, assetBase);
+  if (!value) {
+    return null;
+  }
+
+  if (value.startsWith("http://") || value.startsWith("https://") || value.startsWith("data:")) {
+    return value;
+  }
+
+  return new URL(value, assetBase).toString();
 }
 
 function formatRefreshTime(value) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) {
-    return "Unknown";
+    return "Preview data";
   }
   return new Intl.DateTimeFormat("en-GB", {
     dateStyle: "medium",
@@ -340,9 +383,6 @@ function renderThemeOptions() {
 
 function applyViewMode() {
   eventsGrid.dataset.view = state.viewMode;
-  const isListView = state.viewMode === "list";
-  eventsGrid.setAttribute("role", "list");
-  eventListHeader.hidden = !isListView;
 }
 
 function renderViewModeOptions() {
@@ -357,7 +397,7 @@ function renderViewModeOptions() {
     button.textContent = mode.label;
     button.addEventListener("click", () => {
       state.viewMode = mode.id;
-      storage.setItem(viewModeStorageKey, mode.id);
+      localStorage.setItem(viewModeStorageKey, mode.id);
       renderViewModeOptions();
       applyViewMode();
     });
@@ -366,30 +406,161 @@ function renderViewModeOptions() {
 }
 
 function updateFullscreenLink() {
-  const primaryUrl = buildFullscreenUrl(window.location.href, {
-    includeClasses: state.includeClasses,
-    theme: state.fullscreenTheme
-  });
-  fullscreenLink.href = primaryUrl.toString();
-  fullscreenUrlDisplay.href = primaryUrl.toString();
-  fullscreenUrlDisplay.textContent = primaryUrl.toString();
+  const eventsOnlyUrl = new URL("./fullscreen.html", window.location.href);
+  eventsOnlyUrl.searchParams.set("includeClasses", "false");
+  eventsOnlyUrl.searchParams.set("theme", state.fullscreenTheme);
+  fullscreenLink.href = eventsOnlyUrl.toString();
+  fullscreenUrlDisplay.href = eventsOnlyUrl.toString();
+  fullscreenUrlDisplay.textContent = eventsOnlyUrl.toString();
 
-  const allItemsUrl = buildFullscreenUrl(window.location.href, {
-    includeClasses: true,
-    theme: state.fullscreenTheme
-  });
+  const allItemsUrl = new URL("./fullscreen.html", window.location.href);
+  allItemsUrl.searchParams.set("includeClasses", "true");
+  allItemsUrl.searchParams.set("theme", state.fullscreenTheme);
   fullscreenAllLink.href = allItemsUrl.toString();
+}
+
+async function fetchVideoLibrary() {
+  const response = await fetch(buildManagementUrl("/api/videos"), { cache: "no-store" });
+  if (!response.ok) {
+    throw new Error(`Video library request failed with ${response.status}`);
+  }
+  const payload = await response.json();
+  return Array.isArray(payload.items) ? payload.items : [];
+}
+
+async function fetchAssociations() {
+  const response = await fetch(buildManagementUrl("/api/video-associations"), { cache: "no-store" });
+  if (!response.ok) {
+    throw new Error(`Association request failed with ${response.status}`);
+  }
+  const payload = await response.json();
+  return payload.items && typeof payload.items === "object" ? payload.items : {};
+}
+
+async function uploadVideo(file) {
+  const formData = new FormData();
+  formData.append("file", file);
+  const response = await fetch(buildManagementUrl("/api/videos"), { method: "POST", body: formData });
+  if (!response.ok) {
+    throw new Error(`Upload failed with ${response.status}`);
+  }
+  return response.json();
+}
+
+async function saveVideoAssociation(eventId, videoId) {
+  const response = await fetch(buildManagementUrl(`/api/video-associations/${encodeURIComponent(eventId)}`), {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ videoId })
+  });
+  if (!response.ok) {
+    throw new Error(`Save failed with ${response.status}`);
+  }
+  return response.json();
+}
+
+async function clearVideoAssociation(eventId) {
+  const response = await fetch(buildManagementUrl(`/api/video-associations/${encodeURIComponent(eventId)}`), {
+    method: "DELETE"
+  });
+  if (!response.ok) {
+    throw new Error(`Clear failed with ${response.status}`);
+  }
+  return response.json();
+}
+
+function renderVideoAdmin() {
+  if (!videoAssociationList) {
+    return;
+  }
+
+  const viewModel = buildAssociationViewModel(state.items, state.videos, state.associations);
+  videoAssociationList.innerHTML = "";
+
+  if (!viewModel.length) {
+    videoAssociationList.innerHTML = '<p class="video-admin-empty">No events are available to pair yet.</p>';
+    return;
+  }
+
+  viewModel.forEach((row) => {
+    const article = document.createElement("article");
+    article.className = "video-association-row";
+
+    const details = document.createElement("div");
+    details.className = "video-association-event";
+    details.innerHTML = `
+      <strong>${row.title}</strong>
+      <span>${row.dateText}</span>
+    `;
+
+    const controls = document.createElement("div");
+    controls.className = "video-association-controls";
+
+    const select = document.createElement("select");
+    select.className = "video-association-select";
+    select.innerHTML = '<option value="">No linked video</option>';
+    row.options.forEach((option) => {
+      const optionElement = document.createElement("option");
+      optionElement.value = option.id;
+      optionElement.textContent = option.title;
+      if (option.id === row.selectedVideoId) {
+        optionElement.selected = true;
+      }
+      select.appendChild(optionElement);
+    });
+
+    select.addEventListener("change", async () => {
+      article.dataset.busy = "true";
+      try {
+        if (!select.value) {
+          await clearVideoAssociation(row.eventId);
+        } else {
+          await saveVideoAssociation(row.eventId, select.value);
+        }
+        state.associations = await fetchAssociations();
+        renderVideoAdmin();
+      } catch (error) {
+        videoUploadStatus.textContent = `Association update failed: ${error.message}`;
+      } finally {
+        article.dataset.busy = "false";
+      }
+    });
+
+    const status = document.createElement("span");
+    status.className = "video-association-status";
+    status.textContent = row.hasAssociation ? "Video linked" : "Slide only";
+
+    controls.append(select, status);
+    article.append(details, controls);
+    videoAssociationList.appendChild(article);
+  });
+}
+
+async function loadVideoAdminData() {
+  if (isFileProtocol || !videoAssociationList) {
+    return;
+  }
+
+  try {
+    const [videos, associations] = await Promise.all([fetchVideoLibrary(), fetchAssociations()]);
+    state.videos = videos;
+    state.associations = associations;
+    renderVideoAdmin();
+  } catch (error) {
+    videoUploadStatus.textContent = `Video management unavailable: ${error.message}`;
+  }
 }
 
 function renderPayload(payload, sourceLabel) {
   const payloadItems = Array.isArray(payload.items) ? payload.items : [];
   state.items = payloadItems.filter((item) => state.includeClasses || !item.isClass);
 
-  updatedAt.textContent = payload.fetchedAt ? formatRefreshTime(payload.fetchedAt) : "Unknown";
+  updatedAt.textContent = formatRefreshTime(payload.fetchedAt || new Date().toISOString());
   eventCount.textContent = String(state.items.length);
   sourceStatus.textContent = sourceLabel;
 
   renderPage();
+  renderVideoAdmin();
 }
 
 function renderPage() {
@@ -402,7 +573,6 @@ function renderPage() {
     const card = fragment.querySelector(".event-card");
     const image = fragment.querySelector(".event-image");
     const category = fragment.querySelector(".event-category");
-    const inlineCategory = fragment.querySelector(".event-category-inline");
     const status = fragment.querySelector(".event-status");
     const title = fragment.querySelector(".event-title");
     const date = fragment.querySelector(".event-date");
@@ -410,8 +580,6 @@ function renderPage() {
     const link = fragment.querySelector(".event-link");
 
     category.textContent = item.category || "Event";
-    inlineCategory.textContent = item.category || "Event";
-    card.setAttribute("role", "listitem");
     title.textContent = item.title || "Untitled event";
     date.textContent = item.dateText || "Date to be confirmed";
     meta.textContent = Array.isArray(item.meta) ? item.meta.join(" | ") : "";
@@ -420,7 +588,9 @@ function renderPage() {
     link.href = item.link || "#";
     buildPoster(card, item);
 
-    const imageSource = normalizeAssetUrl(item.imageLocal) || buildFallbackImage(item);
+    const imageSource = normalizeAssetUrl(item.imageLocal)
+      || (showRemoteImages && item.image ? item.image : null)
+      || buildFallbackImage(item);
 
     if (imageSource) {
       image.hidden = false;
@@ -445,31 +615,49 @@ function renderPage() {
   pageCounter.textContent = `Showing all ${state.items.length} events`;
 }
 
-function loadEvents(force = false) {
-  if (eventsRequest) return eventsRequest;
+async function loadEvents(force = false) {
   setModeLabel();
   sourceStatus.textContent = force ? "Refreshing event data..." : "Loading event data...";
-  if (dataMode === "preview") {
-    renderPayload({ items: getFallbackItems() }, "Local preview data");
-    return Promise.resolve();
-  }
-  eventsRequest = eventLoader.load(force).then(({ payload, source, error }) => {
-    if (source === "live") {
-      let label = "Connected · Published site data";
-      try {
-        if (payload.sourceUrl) label = `Connected · Published from ${new URL(payload.sourceUrl).host}`;
-      } catch { /* Source URL is optional. */ }
-      renderPayload(payload, payload.items.length ? label : "Connected · No published events");
-    } else {
-      const reason = error?.message || "Request failed";
-      const label = payload
-        ? `Connection failed · Showing saved events (${reason})`
-        : `Connection failed · No saved events (${reason})`;
-      if (payload) renderPayload(payload, label);
-      else sourceStatus.textContent = label;
+
+  try {
+    if (dataMode === "preview") {
+      throw new Error("Direct file mode");
     }
-  }).finally(() => { eventsRequest = null; });
-  return eventsRequest;
+
+    const response = await fetch(
+      dataMode === "server" ? buildApiUrl(force) : buildStaticDataUrl(force),
+      { cache: "no-store" }
+    );
+    if (!response.ok) {
+      let message = `Request failed with ${response.status}`;
+      try {
+        const errorPayload = await response.json();
+        if (errorPayload?.error) {
+          message = errorPayload.error;
+        }
+      } catch {
+        // Ignore JSON parse failures and keep the status code message.
+      }
+      throw new Error(message);
+    }
+
+    const payload = await response.json();
+    renderPayload(
+      payload,
+      dataMode === "static"
+        ? (payload.sourceUrl ? `Published from ${new URL(payload.sourceUrl).host}` : "Published site data")
+        : (payload.sourceUrl ? `Live from ${new URL(payload.sourceUrl).host}` : "Live data loaded")
+    );
+  } catch (error) {
+    const fallbackItems = getFallbackItems().filter((item) => state.includeClasses || !item.isClass);
+    renderPayload({
+      fetchedAt: null,
+      total: fallbackItems.length,
+      items: fallbackItems
+    }, dataMode === "preview"
+      ? "Preview data loaded from local file"
+      : `Live feed unavailable (${error.message}), showing preview data`);
+  }
 }
 
 function startRefreshLoop() {
@@ -482,8 +670,6 @@ renderThemeOptions();
 renderViewModeOptions();
 applyViewMode();
 updateFullscreenLink();
-if (dataMode !== "preview" && eventLoader.getCurrent()) {
-  renderPayload(eventLoader.getCurrent(), "Showing saved events · Connecting…");
-}
 loadEvents();
+loadVideoAdminData();
 startRefreshLoop();
