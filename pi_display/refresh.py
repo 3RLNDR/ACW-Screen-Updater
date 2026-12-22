@@ -1,12 +1,53 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from pathlib import Path
 
 from pi_display.config import AppConfig
 from pi_display.database import DisplayDatabase
 from pi_display.publisher import build_output_payloads
-from pi_display.scraper import scrape_events
+from pi_display.scraper import scrape_events, valid_image_file
+
+
+def read_previous_events(public_dir: Path) -> list[dict]:
+    try:
+        payload = json.loads((public_dir / "events.json").read_text(encoding="utf-8"))
+        return [item for item in payload.get("items", []) if isinstance(item, dict)]
+    except (OSError, ValueError, AttributeError, TypeError):
+        return []
+
+
+def restore_cached_assets(events: list[dict], previous: list[dict], public_dir: Path) -> None:
+    by_link = {item["link"]: item for item in previous if item.get("link")}
+    by_title_date = {(item.get("title"), item.get("dateText")): item for item in previous}
+    for event in events:
+        old = by_link.get(event.get("link")) or by_title_date.get((event.get("title"), event.get("dateText")))
+        if not old:
+            continue
+        for field, directory in (("imageLocal", "images"), ("qrLocal", "qr")):
+            if event.get(field) or not old.get(field):
+                continue
+            relative = old[field]
+            if not isinstance(relative, str):
+                continue
+            candidate = (public_dir / relative).resolve()
+            cache_dir = (public_dir / "cache" / directory).resolve()
+            if candidate.is_relative_to(cache_dir) and valid_image_file(candidate):
+                event[field] = relative
+
+
+def write_json_atomic(path: Path, payload: dict) -> None:
+    descriptor, name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    temporary = Path(name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream, indent=2)
+        temporary.chmod(0o644)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def refresh_site(root_dir: Path | str) -> tuple[dict, dict]:
@@ -16,7 +57,11 @@ def refresh_site(root_dir: Path | str) -> tuple[dict, dict]:
 
     database = DisplayDatabase(config.database_path)
     database.initialize()
+    previous = read_previous_events(config.public_dir)
     events = scrape_events(config, include_classes=True)
+    if not events:
+        raise RuntimeError("No events found; keeping the last published display")
+    restore_cached_assets(events, previous, config.public_dir)
     videos = database.get_video_map()
     associations = database.list_event_video_map()
 
@@ -27,8 +72,8 @@ def refresh_site(root_dir: Path | str) -> tuple[dict, dict]:
         include_classes=True,
     )
 
-    (config.public_dir / "events.json").write_text(json.dumps(events_payload, indent=2), encoding="utf-8")
-    (config.public_dir / "slides.json").write_text(json.dumps(slides_payload, indent=2), encoding="utf-8")
+    write_json_atomic(config.public_dir / "events.json", events_payload)
+    write_json_atomic(config.public_dir / "slides.json", slides_payload)
     return events_payload, slides_payload
 
 

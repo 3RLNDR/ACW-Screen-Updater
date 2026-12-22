@@ -4,7 +4,9 @@ After=network.target
 
 [Service]
 WorkingDirectory=/opt/acw-screen-updater
-ExecStart=/usr/bin/python3 -m pi_display.web
+User=pi
+Group=pi
+ExecStart=/opt/acw-screen-updater/.venv/bin/python -m pi_display.web
 Restart=always
 
 [Install]

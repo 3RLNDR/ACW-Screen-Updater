@@ -5,4 +5,6 @@ After=network-online.target
 [Service]
 Type=oneshot
 WorkingDirectory=/opt/acw-screen-updater
-ExecStart=/usr/bin/python3 -m pi_display.refresh
+User=pi
+Group=pi
+ExecStart=/opt/acw-screen-updater/.venv/bin/python -m pi_display.refresh
