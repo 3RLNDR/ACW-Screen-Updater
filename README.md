@@ -40,6 +40,8 @@ Both pages check for updates every five minutes. The player keeps its position w
 
 [The refresh job](pi_display/refresh.py) fetches event details, caches artwork and booking QR codes, and publishes two files. If the scrape returns no events, the job fails and leaves the previous files in place. It can also reuse valid cached artwork and QR codes for matching events.
 
+For Sunderland Culture listing thumbnails, the Python refresh requests the same artwork at its original aspect ratio, up to 1920 pixels on the longest side. It caches that version separately and falls back to the listing thumbnail if the larger image is unavailable. The fullscreen player still crops the artwork to fill the panel.
+
 | File | Contents | Local endpoint |
 | --- | --- | --- |
 | `public/events.json` | Event records in `items`, source URL, fetch time and total | [/api/events](http://localhost:8080/api/events) |

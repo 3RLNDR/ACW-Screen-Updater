@@ -10,7 +10,7 @@ from datetime import datetime
 from html import unescape
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote_plus, urljoin, urlparse
+from urllib.parse import parse_qsl, quote_plus, urlencode, urljoin, urlparse
 
 import requests
 
@@ -229,15 +229,39 @@ def download_web_file(url: str, destination: Path) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def save_image(config: Any, url: str | None) -> str | None:
-    if not url:
-        return None
+def display_image_url(url: str) -> str:
+    """Request uncropped artwork large enough for landscape or portrait on a 1080p screen."""
+    source = urlparse(url)
+    if source.hostname != "images.sunderlandculture.org.uk" or not source.path.startswith("/uploads/"):
+        return url
+    params = parse_qsl(source.query, keep_blank_values=True)
+    if not any(key == "resize" for key, _ in params):
+        return url
+    options = [(key, value) for key, value in params if key not in {"resize", "gravity", "fit"}]
+    options.append(("fit", "1920,1920"))
+    return source._replace(query=urlencode(options)).geturl()
+
+
+def cache_image(config: Any, url: str) -> str:
     ext = Path(urlparse(url).path).suffix or ".img"
     filename = f"{get_sha1_hex(url)}{ext.lower()}"
     destination = config.image_dir / filename
     if not valid_image_file(destination):
         download_web_file(url, destination)
     return f"cache/images/{filename}"
+
+
+def save_image(config: Any, url: str | None) -> str | None:
+    if not url:
+        return None
+    preferred = display_image_url(url)
+    if preferred != url:
+        try:
+            return cache_image(config, preferred)
+        except (OSError, ValueError, subprocess.SubprocessError, RuntimeError):
+            # Retain the card image as a separate fallback if the larger variant fails.
+            pass
+    return cache_image(config, url)
 
 
 def save_qr_code(config: Any, url: str | None) -> str | None:

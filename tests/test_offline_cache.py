@@ -20,6 +20,37 @@ def test_cached_image_used_without_network(tmp_path, monkeypatch):
     assert scraper.save_image(config, url).endswith(path.name)
 
 
+def test_display_artwork_cached_separately_from_thumbnail(tmp_path, monkeypatch):
+    config = AppConfig.from_root(tmp_path)
+    config.image_dir.mkdir(parents=True)
+    base = "https://images.sunderlandculture.org.uk/uploads/2026/show.jpg"
+    card = base + "?resize=520%2C400&gravity"
+    large = base + "?fit=1920%2C1920"
+    thumbnail = config.image_dir / (scraper.get_sha1_hex(card) + ".jpg")
+    thumbnail.write_bytes(PNG)
+    requests = []
+
+    def download(url, path):
+        requests.append(url)
+        if len(requests) == 1:
+            raise ValueError("incomplete download")
+        path.write_bytes(PNG)
+
+    monkeypatch.setattr(scraper, "download_web_file", download)
+    assert scraper.save_image(config, card) == "cache/images/" + thumbnail.name
+    upgraded = scraper.save_image(config, card)
+    assert upgraded == "cache/images/" + scraper.get_sha1_hex(large) + ".jpg"
+    assert scraper.save_image(config, base + "?resize=780%2C600") == upgraded
+    assert requests == [large, large]
+    assert thumbnail.read_bytes() == PNG
+
+
+def test_only_venue_thumbnail_urls_are_changed():
+    for url in ("https://example.org/uploads/show.jpg?resize=520%2C400",
+                "https://images.sunderlandculture.org.uk/uploads/show.jpg"):
+        assert scraper.display_image_url(url) == url
+
+
 def test_bad_download_keeps_existing_file(tmp_path, monkeypatch):
     path = tmp_path / "image.png"
     path.write_bytes(PNG)
