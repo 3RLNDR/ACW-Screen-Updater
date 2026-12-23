@@ -1,3 +1,4 @@
+import { selectedTheme, saveTheme } from "./themes.mjs";
 import { loadFeed } from "./feed.mjs";
 import { buildAssociationViewModel } from "./video-admin-model.mjs";
 
@@ -10,13 +11,12 @@ const defaultIncludeClasses = storedPreference === null
 const adminPanel = document.querySelector(".video-admin");
 const operatorToken = document.querySelector("#operatorToken");
 const assetBase = window.location.href;
-const fullscreenThemeStorageKey = "fullscreenTheme";
 const viewModeStorageKey = "eventPreviewViewMode";
 const supportedViewModes = ["card", "list"];
 
 const state = {
   includeClasses: defaultIncludeClasses,
-  fullscreenTheme: params.get("theme") || localStorage.getItem(fullscreenThemeStorageKey) || "heritage",
+  fullscreenTheme: selectedTheme(params),
   viewMode: supportedViewModes.includes(params.get("view"))
     ? params.get("view")
     : (supportedViewModes.includes(localStorage.getItem(viewModeStorageKey))
@@ -50,6 +50,7 @@ const videoUploadStatus = document.querySelector("#videoUploadStatus");
 const videoAssociationList = document.querySelector("#videoAssociationList");
 
 const fullscreenThemes = [
+  { id: "acw", label: "ACW Identity", preview: ["#F98A3C", "#652F6C"] },
   { id: "heritage", label: "Heritage", preview: ["#f3ede4", "#b14b2d"] },
   { id: "midnight", label: "Midnight", preview: ["#1f2a44", "#5d80b8"] },
   { id: "evergreen", label: "Evergreen", preview: ["#17352f", "#7ea07b"] },
@@ -289,7 +290,7 @@ function renderThemeOptions() {
     `;
     button.addEventListener("click", () => {
       state.fullscreenTheme = theme.id;
-      localStorage.setItem(fullscreenThemeStorageKey, theme.id);
+      saveTheme(theme.id);
       renderThemeOptions();
       updateFullscreenLink();
     });

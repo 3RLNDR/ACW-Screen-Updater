@@ -1066,6 +1066,7 @@ function Get-ContentType {
         ".png" { "image/png" }
         ".jpg" { "image/jpeg" }
         ".jpeg" { "image/jpeg" }
+        ".woff2" { "font/woff2" }
         ".svg" { "image/svg+xml" }
         ".ico" { "image/x-icon" }
         default { "application/octet-stream" }

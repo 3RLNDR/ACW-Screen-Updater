@@ -1,0 +1,147 @@
+/* ACW poster layout. Keep the same content nodes for event and video playback. */
+[data-fullscreen-theme="acw"] {
+  --ink: #212121;
+  --acw-purple: #652f6c;
+  background: #f98a3c;
+  color: var(--ink);
+  font-family: Montserrat, sans-serif;
+  --unit: min(1vw, 1.78vh);
+}
+
+[data-fullscreen-theme="acw"] .fullscreen-screen { padding: 0; }
+[data-fullscreen-theme="acw"] .fullscreen-screen,
+[data-fullscreen-theme="acw"] .fullscreen-screen a { cursor: none; }
+[data-fullscreen-theme="acw"] .fullscreen-stage {
+  height: 100vh;
+  min-height: 0;
+  grid-template-columns: 46% 54%;
+  grid-template-rows: 100%;
+  gap: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: none;
+}
+[data-fullscreen-theme="acw"] .fullscreen-media {
+  order: 1;
+  min-height: 0;
+  background: var(--acw-purple);
+}
+[data-fullscreen-theme="acw"] .fullscreen-poster {
+  background: var(--acw-purple) url("./brand/acw.svg") center / 50% auto no-repeat;
+}
+[data-fullscreen-theme="acw"] .fullscreen-video { object-fit: contain; }
+[data-fullscreen-theme="acw"] .fullscreen-content {
+  min-width: 0;
+  min-height: 0;
+  padding: calc(3 * var(--unit)) 3.7vw calc(1.2 * var(--unit));
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  gap: calc(1.1 * var(--unit));
+}
+[data-fullscreen-theme="acw"] .fullscreen-topline { align-items: start; }
+[data-fullscreen-theme="acw"] .fullscreen-topline img { height: calc(4.7 * var(--unit)); }
+[data-fullscreen-theme="acw"] .fullscreen-topline img:last-child { height: calc(3.7 * var(--unit)); }
+[data-fullscreen-theme="acw"] .fullscreen-copy {
+  min-width: 0;
+  align-content: center;
+  align-content: safe center;
+  gap: calc(.8 * var(--unit));
+  overflow-wrap: anywhere;
+}
+.acw-badges { display: flex; flex-wrap: wrap; gap: .6vw; }
+.acw-badges:has(> :not([hidden])) { margin-bottom: .5vw; }
+.acw-badges:not(:has(> :not([hidden]))) { display: none; }
+.acw-badges > * {
+  border-radius: 0;
+  background: var(--acw-purple);
+  color: white;
+  padding: .55em .85em;
+  font-size: calc(1.55 * var(--unit));
+  letter-spacing: .04em;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.acw-badges .is-limited { background: var(--ink); color: white; }
+.acw-badges .is-sold-out { background: var(--acw-purple); color: white; }
+[data-fullscreen-theme="acw"] .fullscreen-title {
+  font-size: calc(4.2 * var(--unit));
+  line-height: 1.08;
+  font-weight: 700;
+  letter-spacing: -.038em;
+  text-wrap: balance;
+}
+[data-fullscreen-theme="acw"] .fullscreen-date,
+[data-fullscreen-theme="acw"] .fullscreen-date-note,
+[data-fullscreen-theme="acw"] .fullscreen-detail-pill {
+  color: inherit;
+  font-size: calc(2.08 * var(--unit));
+  font-weight: 400;
+  letter-spacing: -.025em;
+  line-height: 1.25;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: none;
+}
+[data-fullscreen-theme="acw"] .fullscreen-details:empty { display: none; }
+[data-fullscreen-theme="acw"] .fullscreen-qr-panel {
+  --fullscreen-qr-size: calc(11.5 * var(--unit));
+  display: flex;
+  width: 100%;
+  min-height: var(--fullscreen-qr-size);
+  gap: calc(1.6 * var(--unit));
+  background: none;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+}
+[data-fullscreen-theme="acw"] .fullscreen-qr-panel:not([data-qr-status="ready"]) {
+  border-top: 2px solid currentColor;
+}
+[data-fullscreen-theme="acw"] .fullscreen-qr-image {
+  padding: var(--unit);
+  border-radius: 0;
+  image-rendering: pixelated;
+}
+[data-fullscreen-theme="acw"] .fullscreen-label {
+  font-size: calc(2 * var(--unit));
+  text-transform: none;
+  letter-spacing: -.025em;
+  color: inherit;
+}
+[data-fullscreen-theme="acw"] .fullscreen-label::after { content: none; }
+[data-fullscreen-theme="acw"] .fullscreen-qr-link {
+  font-size: calc(1.43 * var(--unit));
+  color: inherit;
+  letter-spacing: -.025em;
+  text-decoration: none;
+}
+.acw-position {
+  display: flex;
+  grid-row: 4;
+  align-items: center;
+  gap: 1.3vw;
+}
+.acw-position .fullscreen-counter {
+  font-size: calc(1.35 * var(--unit));
+  letter-spacing: 0;
+  color: inherit;
+  white-space: nowrap;
+  margin-left: auto;
+}
+.acw-position .fullscreen-progress {
+  height: calc(.55 * var(--unit));
+  background: #21212138;
+  align-self: center;
+  border-radius: 0;
+  box-shadow: none;
+}
+.acw-position .fullscreen-progress-bar { background: var(--ink); box-shadow: none; }
+
+@media (max-aspect-ratio: 1/1) {
+  [data-fullscreen-theme="acw"] { --unit: min(1.8vw, .94vh); }
+  [data-fullscreen-theme="acw"] .fullscreen-stage {
+    grid-template-columns: 100%;
+    grid-template-rows: 55% 45%;
+  }
+}

@@ -83,8 +83,8 @@ For example, [show classes in the midnight theme for 20 seconds per event](http:
 | Option | Applies to | Behaviour |
 | --- | --- | --- |
 | `includeClasses=true` or `false` | Both | Fullscreen excludes classes by default. The dashboard includes them initially, then prefers its saved toggle. |
-| `theme=heritage` | Both | Choose `heritage`, `midnight`, `evergreen` or `spotlight`. The browser remembers the theme. Heritage is the initial default. |
-| `delay=15000` | Fullscreen | Event duration in milliseconds. Default 15 seconds, minimum 5 seconds. |
+| `theme=acw` | Both | Choose `acw` (ACW Identity, the default), `heritage`, `midnight`, `evergreen` or `spotlight`. The browser remembers the theme. |
+| `delay=20000` | Fullscreen | Event duration in milliseconds. ACW Identity defaults to 20 seconds and other themes to 15 seconds. The minimum is 5 seconds. |
 | `view=list` or `card` | Dashboard | Choose a list or cards. The initial view is cards. |
 | `showImages=true` | Dashboard | Allow remote images when available. |
 
@@ -111,7 +111,11 @@ sudo systemctl start acw-refresh.service
 journalctl -u acw-refresh.service -n 50 --no-pager
 ```
 
-The service hosts the pages. For browser startup and kiosk configuration, see the [Pi kiosk setup guide](public/guides/acw-pi-kiosk-setup-guide.pdf).
+The service hosts the pages. To pin the venue screen to ACW Identity, use `"http://127.0.0.1:8080/fullscreen.html?includeClasses=false&theme=acw"` as the quoted Chromium URL in the kiosk launcher. A theme in the launcher overrides the dashboard selection. The logos and Montserrat are served locally from `public/brand/`.
+
+ACW Identity shows a purple Free event label for free events except exhibitions. The Limited tickets label is charcoal. Sold out takes priority and removes the booking QR code. When a QR image is unavailable, the venue address remains visible.
+
+For browser startup and kiosk configuration, see the [Pi kiosk setup guide](public/guides/acw-pi-kiosk-setup-guide.pdf).
 
 ## Other ways to run the project
 

@@ -1,17 +1,18 @@
+import { selectedTheme, saveTheme } from "./themes.mjs";
 import { loadFeed } from "./feed.mjs";
 import { getNextRenderableSlide } from "./slide-sequence.mjs";
 
 const params = new URLSearchParams(window.location.search);
 const preview = document.body.dataset.displayMode === "preview";
 const includeClasses = params.get("includeClasses") === "true";
-const slideDelayMs = Math.max(5000, Number.parseInt(params.get("delay") || "15000", 10) || 15000);
 const keepAliveMs = Math.max(15000, Number.parseInt(params.get("keepAliveMs") || "30000", 10) || 30000);
 const assetBase = window.location.href;
-const fullscreenThemeStorageKey = "fullscreenTheme";
-const fullscreenTheme = params.get("theme") || localStorage.getItem(fullscreenThemeStorageKey) || "heritage";
+const fullscreenTheme = selectedTheme(params);
+const defaultDelayMs = fullscreenTheme === "acw" ? 20000 : 15000;
+const slideDelayMs = Math.max(5000, Number.parseInt(params.get("delay"), 10) || defaultDelayMs);
 
 document.body.dataset.fullscreenTheme = fullscreenTheme;
-localStorage.setItem(fullscreenThemeStorageKey, fullscreenTheme);
+saveTheme(fullscreenTheme);
 
 const state = {
   slides: [],
@@ -44,6 +45,31 @@ const slideProgressBar = document.querySelector("#slideProgressBar");
 const keepAlivePulse = document.querySelector("#keepAlivePulse");
 const keepAliveVideo = document.querySelector("#keepAliveVideo");
 
+const acw = fullscreenTheme === "acw";
+const slideCopy = document.querySelector(".fullscreen-copy");
+const slideLabel = slideQrPanel.querySelector(".fullscreen-label");
+const freeBadge = document.createElement("span");
+
+if (acw) {
+  const header = document.querySelector(".fullscreen-topline");
+  const position = document.createElement("div");
+  position.className = "acw-position";
+  slideProgress.before(position);
+  position.append(slideProgress, slideCounter);
+  header.innerHTML = `
+    <img src="./brand/acw.svg#black" alt="Arts Centre Washington">
+    <img src="./brand/sunderland-culture.svg" alt="Sunderland Culture">`;
+  const badges = document.createElement("div");
+  badges.className = "acw-badges";
+  slideAvailability.before(badges);
+  freeBadge.textContent = "Free event";
+  freeBadge.hidden = true;
+  badges.append(freeBadge, slideAvailability);
+  slideCopy.after(slideQrPanel);
+  window.addEventListener("resize", fitAcwTitle);
+  document.fonts.ready.then(fitAcwTitle);
+}
+
 function normalizeAssetUrl(value) {
   if (!value) {
     return null;
@@ -57,7 +83,7 @@ function normalizeAssetUrl(value) {
 }
 
 function normalizeDisplayText(value) {
-  return String(value || "").replace(/Ã‚Â£/g, "\u00A3").trim();
+  return String(value || "").replace(/Ãƒâ€šÃ‚Â£/g, "\u00A3").trim();
 }
 
 function getValidEventUrl(value) {
@@ -85,7 +111,7 @@ function formatQrLinkLabel(eventUrl) {
   }
 }
 
-function updateQrPanel(item) {
+function updateQrPanel(item, soldOut, free) {
   if (!slideQrPanel || !slideQrImage || !slideQrLink) {
     return;
   }
@@ -93,7 +119,7 @@ function updateQrPanel(item) {
   const eventUrl = getValidEventUrl(item?.link);
   const qrLocalUrl = normalizeAssetUrl(item?.qrLocal);
 
-  if (!eventUrl) {
+  if (!eventUrl && !acw) {
     slideQrPanel.hidden = true;
     slideQrPanel.dataset.qrStatus = "hidden";
     slideQrImage.hidden = true;
@@ -108,12 +134,14 @@ function updateQrPanel(item) {
 
   slideQrPanel.hidden = false;
   slideQrImage.alt = `QR code for ${item.title || "event details"}`;
-  slideQrLink.href = eventUrl;
-  slideQrLink.textContent = formatQrLinkLabel(eventUrl);
+  slideQrLink.href = eventUrl || "https://artscentrewashington.co.uk/";
+  slideQrLink.textContent = acw ? "artscentrewashington.co.uk" : formatQrLinkLabel(eventUrl);
+  if (acw) slideLabel.textContent = soldOut ? "Explore more events" : "Find out more";
+  if (acw && soldOut) slideQrLink.href = "https://artscentrewashington.co.uk/";
   slideQrImage.onload = null;
   slideQrImage.onerror = null;
 
-  if (!qrLocalUrl) {
+  if (!qrLocalUrl || !eventUrl || (acw && soldOut)) {
     slideQrPanel.dataset.qrStatus = "unavailable";
     slideQrImage.hidden = true;
     slideQrImage.removeAttribute("src");
@@ -125,6 +153,7 @@ function updateQrPanel(item) {
   slideQrImage.removeAttribute("src");
   slideQrImage.onload = () => {
     slideQrPanel.dataset.qrStatus = "ready";
+    if (acw) slideLabel.textContent = free ? "Scan for details" : "Scan to book";
   };
   slideQrImage.onerror = () => {
     slideQrPanel.dataset.qrStatus = "unavailable";
@@ -260,7 +289,7 @@ function normalizeCompareText(value) {
 }
 
 function isExhibition(item) {
-  return normalizeCompareText(item?.category) === "exhibitions";
+  return ["exhibition", "exhibitions"].includes(normalizeCompareText(item?.category));
 }
 
 function getExhibitionDateRange(item) {
@@ -270,6 +299,20 @@ function getExhibitionDateRange(item) {
 
 function getSlideDateContent(item) {
   const defaultDate = normalizeDisplayText(item?.dateText) || "Date to be confirmed";
+
+  if (acw) {
+    const schedule = Array.isArray(item.meta) && item.meta.find(line =>
+      /^(?:(?:first|second|third|fourth|last|every) )?(?:mon|tues|wednes|thurs|fri|satur|sun)days?(?: of the month| weekly|, *\d)/i.test(line));
+    if (schedule) return { primary: schedule, note: "" };
+    if (isExhibition(item) && getExhibitionDateRange(item)) {
+      return { primary: getExhibitionDateRange(item), note: "" };
+    }
+    const date = /^\d{1,2} [a-z]{3,9} \d{4}$/i.test(defaultDate) ? new Date(defaultDate) : null;
+    const label = date && !isNaN(date)
+      ? date.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })
+      : defaultDate;
+    return { primary: [label, item.startTime].filter(Boolean).join(", "), note: "" };
+  }
 
   if (!isExhibition(item)) {
     return { primary: defaultDate, note: "" };
@@ -286,27 +329,51 @@ function getSlideDateContent(item) {
   };
 }
 
-function setAvailabilityBadge(status) {
-  const normalized = String(status || "").trim().toLowerCase();
+function setAvailabilityBadge(item) {
+  const flags = String(item.status || "").toLowerCase().split("|").map(flag => flag.trim());
+  const soldOut = flags.includes("sold out");
+  const free = flags.includes("free") || /^(free( entry)?|£0(?:[.]00)?)$/i.test(normalizeDisplayText(item.cost));
+  freeBadge.hidden = !free || soldOut || isExhibition(item);
   slideAvailability.hidden = true;
   slideAvailability.textContent = "";
   slideAvailability.className = "fullscreen-availability";
 
-  if (normalized === "limited availability") {
-    slideAvailability.hidden = false;
-    slideAvailability.textContent = "Limited Availability";
-    slideAvailability.classList.add("is-limited");
-    return;
-  }
-
-  if (normalized === "sold out") {
+  if (soldOut) {
     slideAvailability.hidden = false;
     slideAvailability.textContent = "Sold Out";
     slideAvailability.classList.add("is-sold-out");
+  } else if (flags.includes("limited availability") || flags.includes("limited tickets")) {
+    slideAvailability.hidden = false;
+    slideAvailability.textContent = acw ? "Limited tickets" : "Limited Availability";
+    slideAvailability.classList.add("is-limited");
   }
+  return { free, soldOut };
+}
+
+function fitAcwTitle() {
+  slideTitle.style.fontSize = "";
+  // Fit the actual copy area after dates, badges and the booking row take their space.
+  const max = parseFloat(getComputedStyle(slideTitle).fontSize);
+  let low = Math.floor(max * 0.36);
+  let high = Math.ceil(max);
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    slideTitle.style.fontSize = `${mid}px`;
+    // Prefer three lines, but allow extra lines rather than forcing tiny type.
+    const lineHeight = parseFloat(getComputedStyle(slideTitle).lineHeight);
+    const tooManyLines = mid > max * 0.65 && slideTitle.offsetHeight > 3 * lineHeight + 1;
+    if (tooManyLines || slideCopy.scrollHeight > slideCopy.clientHeight ||
+        slideTitle.scrollWidth > slideTitle.clientWidth) {
+      high = mid - 1;
+    } else {
+      low = mid;
+    }
+  }
+  slideTitle.style.fontSize = `${low}px`;
 }
 
 function fitTitleToFiveLines() {
+  if (acw) return fitAcwTitle();
   slideTitle.style.fontSize = "";
   slideTitle.style.lineHeight = "";
 
@@ -393,22 +460,22 @@ function scheduleAdvance(durationMs) {
 }
 
 function renderEventSlide(index, item) {
-  const imageSource = normalizeAssetUrl(item.imageLocal) || buildFallbackImage(item);
+  const imageSource = normalizeAssetUrl(item.imageLocal);
   const theme = getTheme(item.category, item.isClass);
 
   slideVideo.hidden = true;
   slidePoster.hidden = false;
-  slideImage.hidden = false;
-  slidePoster.style.background = `linear-gradient(135deg, ${theme.start}, ${theme.end})`;
-  slideImage.src = imageSource;
+  slideImage.hidden = acw && !imageSource;
+  if (!acw) slidePoster.style.background = `linear-gradient(135deg, ${theme.start}, ${theme.end})`;
   slideImage.alt = item.title || "Event artwork";
   slideImage.onerror = () => {
     slideImage.hidden = true;
     slideImage.removeAttribute("src");
   };
 
+  if (!slideImage.hidden) slideImage.src = imageSource || buildFallbackImage(item);
   slideCategory.textContent = item.category || "Event";
-  setAvailabilityBadge(item.status);
+  const { free, soldOut } = setAvailabilityBadge(item);
   slideTitle.textContent = item.title || "Untitled event";
   const dateContent = getSlideDateContent(item);
   slideDate.textContent = dateContent.primary;
@@ -417,14 +484,16 @@ function renderEventSlide(index, item) {
     slideDateNote.textContent = dateContent.note;
   }
   slideDetails.innerHTML = "";
-  const detailValues = [item.category, item.startTime, item.cost].filter(Boolean);
+  const detailValues = acw
+    ? (free || soldOut || !item.cost ? [] : [item.cost])
+    : [item.category, item.startTime, item.cost].filter(Boolean);
   detailValues.forEach((value) => {
     const pill = document.createElement("span");
     pill.className = "fullscreen-detail-pill";
     pill.textContent = normalizeDisplayText(value);
     slideDetails.appendChild(pill);
   });
-  updateQrPanel(item);
+  updateQrPanel(item, soldOut, free);
   slideCounter.textContent = `${index + 1} / ${state.slides.length}`;
   requestAnimationFrame(() => fitTitleToFiveLines());
   scheduleAdvance(slideDelayMs);
@@ -437,6 +506,7 @@ function renderVideoSlide(index, slide) {
   slideImage.hidden = true;
   slideImage.removeAttribute("src");
   slideQrPanel.hidden = true;
+  freeBadge.hidden = true;
   slideAvailability.hidden = true;
   slideDetails.innerHTML = "";
   slideCategory.textContent = "Promo video";
@@ -450,7 +520,7 @@ function renderVideoSlide(index, slide) {
   const detail = document.createElement("span");
   detail.className = "fullscreen-detail-pill";
   detail.textContent = "Video";
-  slideDetails.appendChild(detail);
+  if (!acw) slideDetails.appendChild(detail);
 
   slideCounter.textContent = `${index + 1} / ${state.slides.length}`;
   requestAnimationFrame(() => fitTitleToFiveLines());
@@ -540,7 +610,7 @@ function filterSlidesForDisplay(slides) {
 
 function showNotice(message) {
   stopCurrentPlayback();
-  for (const element of [slideVideo, slideImage, slidePoster, slideAvailability, slideDateNote, slideQrPanel]) {
+  for (const element of [slideVideo, slideImage, slidePoster, freeBadge, slideAvailability, slideDateNote, slideQrPanel]) {
     element.hidden = true;
   }
   slideDetails.replaceChildren();
@@ -549,6 +619,7 @@ function showNotice(message) {
   slideTitle.textContent = message;
   slideDate.textContent = "Please check back soon.";
   slideProgressBar.style.width = "0%";
+  if (acw) requestAnimationFrame(fitAcwTitle);
 }
 
 function renderPayload(payload) {
