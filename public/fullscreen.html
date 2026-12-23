@@ -6,6 +6,28 @@
   <title>Arts Centre Washington Fullscreen</title>
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./acw.css">
+<!-- ACW cursor -->
+<style>
+html:not(.acw-idle) body.fullscreen-body .fullscreen-screen,
+html:not(.acw-idle) body.fullscreen-body .fullscreen-screen a { cursor: auto !important; }
+html.acw-idle, html.acw-idle * { cursor: none !important; }
+</style>
+<script>
+(() => {
+  const classes = document.documentElement.classList;
+  let timer;
+  function showPointer() {
+    classes.remove("acw-idle");
+    clearTimeout(timer);
+    timer = setTimeout(() => classes.add("acw-idle"), 5000);
+  }
+  window.addEventListener("mousemove", event => {
+    if (event.isTrusted && (event.movementX || event.movementY)) showPointer();
+  }, true);
+  showPointer();
+})();
+</script>
+<!-- end ACW cursor -->
 </head>
 <body class="fullscreen-body">
   <div id="keepAlivePulse" hidden aria-hidden="true"></div>

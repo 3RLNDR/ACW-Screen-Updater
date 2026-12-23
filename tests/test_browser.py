@@ -60,6 +60,22 @@ def site(tmp_path, monkeypatch):
             thread.join()
 
 
+def test_cursor_ignores_keepalive_and_wakes_on_mouse_movement(page, site):
+    page.clock.install()
+    page.goto(site + "fullscreen.html?theme=acw")
+    screen = page.locator(".fullscreen-screen")
+    expect(screen).to_have_css("cursor", "auto")
+    page.clock.fast_forward(5000)
+    expect(screen).to_have_css("cursor", "none")
+    page.evaluate("window.dispatchEvent(new MouseEvent('mousemove', {movementX: 4}))")
+    expect(screen).to_have_css("cursor", "none")
+    page.mouse.move(100, 100)
+    page.mouse.move(120, 100)
+    expect(screen).to_have_css("cursor", "auto")
+    page.clock.fast_forward(5000)
+    expect(screen).to_have_css("cursor", "none")
+
+
 def test_dashboard_and_preview(page, site):
     page.goto(site)
     expect(page.locator(".event-title").first).to_have_text("Concert 0")

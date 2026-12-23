@@ -12,3 +12,7 @@ data/
 __pycache__/
 .tmp/
 .superpowers/
+/output/playwright/
+/to-delete/2026-09-15-clutter/
+/public/events.json
+/public/slides.json
