@@ -1,0 +1,14 @@
+[Unit]
+Description=Stage and verify the ACW display release
+After=network-online.target
+Wants=network-online.target
+Before=acw-refresh.service
+
+[Service]
+Type=oneshot
+Environment=GIT_TERMINAL_PROMPT=0
+ExecCondition=/usr/bin/systemctl is-active --quiet acw-display.service
+ExecStart=/usr/bin/python3 -I /usr/local/lib/acw-update.py update
+ExecStopPost=/usr/bin/python3 -I /usr/local/lib/acw-update.py recover
+TimeoutStartSec=30min
+TimeoutStopSec=3min

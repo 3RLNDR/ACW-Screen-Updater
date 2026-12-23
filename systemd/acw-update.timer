@@ -1,0 +1,9 @@
+[Unit]
+Description=Check for ACW software releases overnight
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 Europe/London
+Persistent=false
+
+[Install]
+WantedBy=timers.target

@@ -117,6 +117,23 @@ ACW Identity shows a purple Free event label for free events except exhibitions.
 
 For browser startup and kiosk configuration, see the [Pi kiosk setup guide](public/guides/acw-pi-kiosk-setup-guide.pdf).
 
+### Overnight software updates on displaypi
+
+Push reviewed releases to `pi-local-service`. At 03:15 UK time the Pi checks the public GitHub branch. A missed run waits until the next night. The separate listings timer still runs at 06:00 UTC.
+
+The one-time installer is specific to the existing `displaypi` installation with a `pi` account, Python virtual environment, Git, Node and the user service `display-kiosk.service`. Run `sudo bash scripts/install-acw-update.sh` from a trusted checkout. It keeps the venue's LAN binding. Set `ACW_BIND` and `ACW_OPERATOR_TOKEN` in `/etc/acw-display.env` as described above to override the binding and enable video uploads. The installed updater itself only changes when the installer is rerun.
+
+The updater builds an isolated checkout and virtual environment, runs web and offline cache tests and checks JavaScript syntax. It copies the database and feeds while the server is stopped. Releases share the original media cache. The original installation stays in `/opt/acw-screen-updater`. The active slot is recorded in `/var/lib/acw-releases/active` and the two release directories are `a/app` and `b/app` beneath that directory's parent.
+
+If startup, slide data, player HTML or kiosk service checks fail during activation, the previous slot is restarted. If power fails before confirmation, boot recovery selects the previous slot. These checks cannot detect every visual defect or faults that develop after confirmation.
+
+```bash
+systemctl list-timers acw-update.timer
+journalctl -u acw-update.service -n 60 --no-pager
+sudo systemctl start acw-update.service  # check now, may restart the screen
+sudo systemctl disable --now acw-update.timer  # pause future deployments
+```
+
 ## Other ways to run the project
 
 The [dashboard](public/app.js) and [fullscreen player](public/fullscreen.js) read [display-config.json](public/display-config.json) relative to the page. Python serves mode `slides` with both APIs, PowerShell serves mode `events` with the event API, and plain file servers serve mode `static` with `events.json`. No hostname configuration is needed. Serve the pages over HTTP so the browser can load their JavaScript modules.

@@ -1,0 +1,8 @@
+[Unit]
+Description=Restore the last confirmed ACW release after an interrupted update
+Before=acw-display.service acw-refresh.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/acw-update.py boot
+RemainAfterExit=yes

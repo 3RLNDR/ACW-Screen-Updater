@@ -120,8 +120,14 @@ class DisplayApp:
         if path == "/api/video-associations":
             return json_response({"items": self.database.list_event_video_map()})
 
-        target = (public / (path.lstrip("/") or "index.html")).resolve()
-        if not target.is_relative_to(public) or not target.is_file():
+        relative = path.lstrip("/") or "index.html"
+        # On managed Pis the media cache is shared between releases.
+        base = public
+        if relative.startswith("cache/"):
+            base = (public / "cache").resolve()
+            relative = relative[len("cache/"):]
+        target = (base / relative).resolve()
+        if not target.is_relative_to(base) or not target.is_file():
             return error("Not found", 404)
         mime = "text/javascript" if target.suffix in {".js", ".mjs"} else None
         return send_file(target, request.environ, mimetype=mime, conditional=True)
